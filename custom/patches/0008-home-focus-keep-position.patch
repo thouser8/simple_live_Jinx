@@ -1,0 +1,71 @@
+diff --git a/simple_live_tv_app/lib/modules/home/home_page.dart b/simple_live_tv_app/lib/modules/home/home_page.dart
+index aacf018..33d79f1 100644
+--- a/simple_live_tv_app/lib/modules/home/home_page.dart
++++ b/simple_live_tv_app/lib/modules/home/home_page.dart
+@@ -126,10 +126,56 @@ class _HomePageState extends State<HomePage> {
+     super.dispose();
+   }
+ 
++  /// 网格当前的卡片顺序，以及刷新重排时要恢复到的索引
++  List<String> _cardIds = const <String>[];
++  int _restoreFocusIndex = 0;
++  bool _restoreFocusScheduled = false;
++
+   AppFocusNode _focusNodeFor(String key) {
+     return _cardFocusNodes.putIfAbsent(key, AppFocusNode.new);
+   }
+ 
++  /// 刷新导致网格顺序变化时，把焦点按重排前的索引放回同一位置，
++  /// 不跟着原来那张卡片跑到别处。
++  void _syncCardOrder(List<String> ids) {
++    var changed = _cardIds.length != ids.length;
++    for (var i = 0; !changed && i < ids.length; i++) {
++      changed = _cardIds[i] != ids[i];
++    }
++    if (!changed) {
++      return;
++    }
++    final prevIds = _cardIds;
++    _cardIds = ids;
++    if (_restoreFocusScheduled || prevIds.isEmpty || ids.isEmpty) {
++      return;
++    }
++    String? focusedId;
++    for (final entry in _cardFocusNodes.entries) {
++      if (entry.value.hasFocus) {
++        focusedId = entry.key;
++        break;
++      }
++    }
++    if (focusedId == null) {
++      return;
++    }
++    final oldIndex = prevIds.indexOf(focusedId);
++    if (oldIndex < 0 || ids.indexOf(focusedId) == oldIndex) {
++      return;
++    }
++    _restoreFocusIndex = oldIndex.clamp(0, ids.length - 1).toInt();
++    _restoreFocusScheduled = true;
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      _restoreFocusScheduled = false;
++      if (!mounted || _cardIds.isEmpty) {
++        return;
++      }
++      final index = _restoreFocusIndex.clamp(0, _cardIds.length - 1).toInt();
++      _cardFocusNodes[_cardIds[index]]?.requestFocus();
++    });
++  }
++
+   @override
+   Widget build(BuildContext context) {
+     // 菜单键刷新“我的关注”：做一层不参与焦点遍历的 Focus，
+@@ -326,6 +372,9 @@ class _HomePageState extends State<HomePage> {
+                     FollowUserService.instance.dataRevision.value;
+                     final items = FollowUserService.instance.homeList
+                         .toList(growable: false);
++                    _syncCardOrder(
++                      items.map((e) => e.id).toList(growable: false),
++                    );
+                     return MasonryGridView.count(
+                       padding: AppStyle.edgeInsetsH48,
+                       itemCount: items.length,
