@@ -7,12 +7,15 @@ import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/models/sync_client_info_model.dart';
 import 'package:simple_live_app/requests/sync_client_request.dart';
+import 'package:simple_live_app/services/account_sync_guard.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
 import 'package:simple_live_app/services/bulk_data_import_service.dart';
 import 'package:simple_live_app/services/db_service.dart';
+import 'package:simple_live_app/services/follow_sync_merge.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
 import 'package:simple_live_app/services/kuaishou_account_service.dart';
+import 'package:simple_live_app/services/huya_account_service.dart';
 import 'package:simple_live_app/services/profile_backup_service.dart';
 import 'package:simple_live_app/services/sync_service.dart';
 import 'package:simple_live_app/widgets/sync_progress_dialog.dart';
@@ -99,11 +102,15 @@ class SyncDeviceController extends BaseController {
       SyncProgressDialog.show(const SyncProgress(stage: "准备同步关注"));
       var users = DBService.instance.getFollowList();
       var tags = DBService.instance.getFollowTagList();
+      final tagNamesByUserId = FollowSyncMerge.buildTagNameIndex(tags);
       await _syncJsonChunks(
         items: users,
         overlay: overlay,
         label: "关注",
-        toJson: (item) => item.toJson(),
+        toJson: (item) => FollowSyncMerge.followToSyncJson(
+          item,
+          tagNamesByUserId,
+        ),
         send: (body, chunkOverlay, chunkParams) {
           return request.syncFollow(
             client,
@@ -217,6 +224,9 @@ class SyncDeviceController extends BaseController {
         SmartDialog.showToast("未登录哔哩哔哩");
         return;
       }
+      if (!await AccountSyncGuard.confirmSend("哔哩哔哩")) {
+        return;
+      }
       SyncProgressDialog.show(const SyncProgress(stage: "同步哔哩哔哩账号"));
 
       await request.syncBiliAccount(
@@ -236,6 +246,9 @@ class SyncDeviceController extends BaseController {
         SmartDialog.showToast("未配置抖音 Cookie");
         return;
       }
+      if (!await AccountSyncGuard.confirmSend("抖音")) {
+        return;
+      }
       SyncProgressDialog.show(const SyncProgress(stage: "同步抖音账号"));
 
       await request.syncDouyinAccount(
@@ -253,6 +266,9 @@ class SyncDeviceController extends BaseController {
     try {
       if (!DouyuAccountService.instance.hasCookie.value) {
         SmartDialog.showToast("未配置斗鱼 Cookie");
+        return;
+      }
+      if (!await AccountSyncGuard.confirmSend("斗鱼")) {
         return;
       }
       SyncProgressDialog.show(const SyncProgress(stage: "同步斗鱼账号"));
@@ -279,6 +295,9 @@ class SyncDeviceController extends BaseController {
         SmartDialog.showToast("未配置快手 Cookie");
         return;
       }
+      if (!await AccountSyncGuard.confirmSend("快手")) {
+        return;
+      }
       SyncProgressDialog.show(const SyncProgress(stage: "同步快手账号"));
       await request.syncKuaishouAccount(
         client,
@@ -290,6 +309,31 @@ class SyncDeviceController extends BaseController {
     } catch (e) {
       SmartDialog.showToast("同步失败：${exceptionToString(e)}");
       Log.e("同步快手账号失败：$e", StackTrace.current);
+    } finally {
+      SyncProgressDialog.dismiss();
+    }
+  }
+
+  void syncHuyaAccount() async {
+    try {
+      final account = HuyaAccountService.instance;
+      if (!account.hasCookie.value) {
+        SmartDialog.showToast("未配置虎牙 Cookie");
+        return;
+      }
+      if (!await AccountSyncGuard.confirmSend("虎牙")) {
+        return;
+      }
+      SyncProgressDialog.show(const SyncProgress(stage: "同步虎牙账号"));
+      await request.syncHuyaAccount(
+        client,
+        account.cookie,
+        account.cookieExpiresAtMs.value,
+      );
+      SmartDialog.showToast("已同步虎牙账号");
+    } catch (e) {
+      SmartDialog.showToast("同步失败：${exceptionToString(e)}");
+      Log.e("同步虎牙账号失败：$e", StackTrace.current);
     } finally {
       SyncProgressDialog.dismiss();
     }

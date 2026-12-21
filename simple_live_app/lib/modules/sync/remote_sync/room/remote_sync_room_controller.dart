@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -12,12 +13,15 @@ import 'package:simple_live_app/app/controller/base_controller.dart';
 import 'package:simple_live_app/app/event_bus.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/utils.dart';
+import 'package:simple_live_app/services/account_sync_guard.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
 import 'package:simple_live_app/services/bulk_data_import_service.dart';
 import 'package:simple_live_app/services/db_service.dart';
+import 'package:simple_live_app/services/follow_sync_merge.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
 import 'package:simple_live_app/services/kuaishou_account_service.dart';
+import 'package:simple_live_app/services/huya_account_service.dart';
 import 'package:simple_live_app/services/iptv_service.dart';
 import 'package:simple_live_app/models/db/iptv_favorite.dart';
 import 'package:simple_live_app/modules/iptv/channels/iptv_channels_controller.dart';
@@ -42,6 +46,7 @@ class RemoteSyncRoomController extends BaseController {
   StreamSubscription? _onDouyuAccountSubscription;
   StreamSubscription? _onDouyinAccountSubscription;
   StreamSubscription? _onKuaishouAccountSubscription;
+  StreamSubscription? _onHuyaAccountSubscription;
   StreamSubscription? _onIptvFavoriteSubscription;
   var currentRoomId = "--".obs;
   RxList<RoomUser> roomUsers = <RoomUser>[].obs;
@@ -49,6 +54,9 @@ class RemoteSyncRoomController extends BaseController {
       currentRoomId.value.trim().length == SignalRService.kRoomIdLength;
 
   Timer? _timer;
+
+  final Map<String, Future<void>> _chunkQueues = {};
+  final Map<String, _IncomingChunkBatch> _chunkBatches = {};
 
   Future<Resp> _sendJsonChunks<T>({
     required List<T> items,
@@ -63,7 +71,10 @@ class RemoteSyncRoomController extends BaseController {
         : policy.dbBatchSize;
     final chunkTotal =
         items.isEmpty ? 1 : ((items.length - 1) ~/ chunkSize) + 1;
-    Log.i("房间发送$label：count=${items.length} scale=${policy.label}");
+    final batchId =
+        "${action}_${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(0xFFFFFF).toRadixString(16)}";
+    Log.i(
+        "房间发送$label：count=${items.length} scale=${policy.label} batch=$batchId");
     if (items.isEmpty) {
       SyncProgressDialog.update(SyncProgress(
         stage: "发送$label",
@@ -76,12 +87,13 @@ class RemoteSyncRoomController extends BaseController {
         action: action,
         overlay: overlay,
         content: json.encode(const []),
-        extraPayload: const {
+        extraPayload: {
           "chunkIndex": 1,
           "chunkTotal": 1,
           "itemStart": 0,
           "itemEnd": 0,
           "itemTotal": 0,
+          "batchId": batchId,
         },
       );
     }
@@ -108,6 +120,7 @@ class RemoteSyncRoomController extends BaseController {
           "itemStart": start,
           "itemEnd": end,
           "itemTotal": items.length,
+          "batchId": batchId,
         },
       );
       Log.i(
@@ -214,13 +227,33 @@ class RemoteSyncRoomController extends BaseController {
       },
     );
     _onFavoriteSubscription = signalR.onFavoriteStream.listen((data) {
-      onReceiveFavorite(data);
+      _enqueueChunk(
+        kind: "favorite",
+        label: "关注列表",
+        stageLabel: "关注",
+        payload: data,
+        importChunk: BulkDataImportService.importFollowUsers,
+        refreshEvent: Constant.kUpdateFollow,
+      );
     });
     _onHistorySubscription = signalR.onHistoryStream.listen((data) {
-      onReceiveHistory(data);
+      _enqueueChunk(
+        kind: "history",
+        label: "历史记录",
+        stageLabel: "历史",
+        payload: data,
+        importChunk: BulkDataImportService.importHistories,
+        refreshEvent: Constant.kUpdateHistory,
+      );
     });
     _onShieldWordSubscription = signalR.onShieldWordStream.listen((data) {
-      onReceiveShieldWord(data);
+      _enqueueChunk(
+        kind: "shield",
+        label: "屏蔽词",
+        stageLabel: "屏蔽词",
+        payload: data,
+        importChunk: BulkDataImportService.importShieldValues,
+      );
     });
     _onBiliAccountSubscription = signalR.onBiliAccountStream.listen((data) {
       onReceiveBiliAccount(data);
@@ -235,8 +268,10 @@ class RemoteSyncRoomController extends BaseController {
         signalR.onKuaishouAccountStream.listen((data) {
       onReceiveKuaishouAccount(data);
     });
-    _onIptvFavoriteSubscription =
-        signalR.onIptvFavoriteStream.listen((data) {
+    _onHuyaAccountSubscription = signalR.onHuyaAccountStream.listen((data) {
+      onReceiveHuyaAccount(data);
+    });
+    _onIptvFavoriteSubscription = signalR.onIptvFavoriteStream.listen((data) {
       onReceiveIptvFavorite(data);
     });
   }
@@ -274,99 +309,133 @@ class RemoteSyncRoomController extends BaseController {
     };
   }
 
-  void onReceiveFavorite(RoomSyncPayload payload) async {
+  void _enqueueChunk({
+    required String kind,
+    required String label,
+    required String stageLabel,
+    required RoomSyncPayload payload,
+    required _ChunkImporter importChunk,
+    String? refreshEvent,
+  }) {
+    final senderKey = payload.senderId ?? "unknown";
+    final queueKey = "$kind:$senderKey";
+    final previous = _chunkQueues[queueKey] ?? Future<void>.value();
+    _chunkQueues[queueKey] = previous.catchError((_) {}).then((_) {
+      return _handleChunk(
+        kind: kind,
+        label: label,
+        stageLabel: stageLabel,
+        payload: payload,
+        importChunk: importChunk,
+        refreshEvent: refreshEvent,
+      );
+    });
+  }
+
+  Future<void> _handleChunk({
+    required String kind,
+    required String label,
+    required String stageLabel,
+    required RoomSyncPayload payload,
+    required _ChunkImporter importChunk,
+    String? refreshEvent,
+  }) async {
+    final senderKey = payload.senderId ?? "unknown";
+    final batchMapKey = "$kind:$senderKey";
+    final batchKey = "$senderKey:${payload.batchId ?? "legacy"}";
+    final current = _chunkBatches[batchMapKey];
+    final startsNewBatch =
+        current == null || current.key != batchKey || payload.chunkIndex <= 1;
+
+    if (!startsNewBatch && current.aborted) {
+      return;
+    }
+
+    final batch = startsNewBatch
+        ? _IncomingChunkBatch(
+            key: batchKey,
+            chunkTotal: payload.chunkTotal,
+            itemTotal: payload.itemTotal,
+          )
+        : current;
+    _chunkBatches[batchMapKey] = batch;
+
+    if (payload.chunkTotal != batch.chunkTotal) {
+      _abortChunkBatch(batchMapKey, batch, label, "$label分片总数不一致");
+      return;
+    }
+    if (payload.chunkIndex != batch.nextIndex) {
+      _abortChunkBatch(
+        batchMapKey,
+        batch,
+        label,
+        "$label分片顺序不完整，期望第 ${batch.nextIndex} 段，实际第 ${payload.chunkIndex} 段",
+      );
+      return;
+    }
+
+    final stopwatch = Stopwatch()..start();
     try {
-      SyncProgressDialog.show(_stageProgress("接收关注", payload));
-      final stopwatch = Stopwatch()..start();
-      var jsonBody = json.decode(payload.content);
+      SyncProgressDialog.show(_stageProgress("接收$stageLabel", payload));
+      final jsonBody = json.decode(payload.content);
       if (jsonBody is! List) {
-        throw const FormatException("关注列表格式不是数组");
+        throw FormatException("$label格式不是数组");
       }
-      final result = await BulkDataImportService.importFollowUsers(
+
+      final result = await importChunk(
         jsonBody,
         overwrite: payload.overlay,
         onProgress: _wrapPayloadProgress(payload),
       );
       stopwatch.stop();
+      batch.imported += result.imported;
+      batch.skipped += result.skipped;
+      batch.nextIndex++;
+
       Log.i(
-        "房间同步关注完成：${result.logSummary} bytes=${payload.content.length} elapsed=${stopwatch.elapsedMilliseconds}ms",
+        "房间同步$label分片完成：${result.logSummary} "
+        "chunk=${payload.chunkIndex}/${payload.chunkTotal} "
+        "bytes=${payload.content.length} elapsed=${stopwatch.elapsedMilliseconds}ms",
       );
-      if (payload.isLastChunk) {
-        EventBus.instance.emit(Constant.kUpdateFollow, 0);
-        SmartDialog.showToast(
-          "已同步关注列表（${payload.itemTotal > 0 ? payload.itemTotal : result.imported} 条）",
-        );
-        SyncProgressDialog.dismiss();
+
+      if (!payload.isLastChunk) {
+        return;
       }
-    } catch (e) {
+
+      if (refreshEvent != null) {
+        EventBus.instance.emit(refreshEvent, 0);
+      }
+      Log.i(
+        "房间同步$label批次完成：imported=${batch.imported} "
+        "skipped=${batch.skipped}",
+      );
+      final total = payload.itemTotal > 0 ? payload.itemTotal : batch.imported;
+      SmartDialog.showToast("已同步$label（$total 条）");
       SyncProgressDialog.dismiss();
-      SmartDialog.showToast("同步失败:$e");
+      _chunkBatches.remove(batchMapKey);
+    } catch (e) {
+      stopwatch.stop();
+      _abortChunkBatch(batchMapKey, batch, label, "$e");
       Log.logPrint(e);
     }
   }
 
-  void onReceiveHistory(RoomSyncPayload payload) async {
-    try {
-      SyncProgressDialog.show(_stageProgress("接收历史", payload));
-      final stopwatch = Stopwatch()..start();
-      var jsonBody = json.decode(payload.content);
-      if (jsonBody is! List) {
-        throw const FormatException("历史记录格式不是数组");
-      }
-      final result = await BulkDataImportService.importHistories(
-        jsonBody,
-        overwrite: payload.overlay,
-        onProgress: _wrapPayloadProgress(payload),
-      );
-      stopwatch.stop();
-      Log.i(
-        "房间同步历史完成：${result.logSummary} bytes=${payload.content.length} elapsed=${stopwatch.elapsedMilliseconds}ms",
-      );
-      if (payload.isLastChunk) {
-        SmartDialog.showToast(
-          "已同步历史记录（${payload.itemTotal > 0 ? payload.itemTotal : result.imported} 条）",
-        );
-        EventBus.instance.emit(Constant.kUpdateHistory, 0);
-        SyncProgressDialog.dismiss();
-      }
-    } catch (e) {
-      SyncProgressDialog.dismiss();
-      SmartDialog.showToast("同步失败:$e");
-      Log.logPrint(e);
-    }
-  }
-
-  void onReceiveShieldWord(RoomSyncPayload payload) async {
-    try {
-      SyncProgressDialog.show(_stageProgress("接收屏蔽词", payload));
-      final stopwatch = Stopwatch()..start();
-      var jsonBody = json.decode(payload.content);
-      if (jsonBody is! List) {
-        throw const FormatException("屏蔽词格式不是数组");
-      }
-      final result = await BulkDataImportService.importShieldValues(
-        jsonBody,
-        overwrite: payload.overlay,
-        onProgress: _wrapPayloadProgress(payload),
-      );
-      stopwatch.stop();
-      Log.i(
-        "房间同步屏蔽词完成：${result.logSummary} bytes=${payload.content.length} elapsed=${stopwatch.elapsedMilliseconds}ms",
-      );
-      if (payload.isLastChunk) {
-        SmartDialog.showToast(
-          "已同步屏蔽词（${payload.itemTotal > 0 ? payload.itemTotal : result.imported} 条）",
-        );
-        SyncProgressDialog.dismiss();
-      }
-    } catch (e) {
-      SyncProgressDialog.dismiss();
-      SmartDialog.showToast("同步失败:$e");
-      Log.logPrint(e);
-    }
+  void _abortChunkBatch(
+    String batchMapKey,
+    _IncomingChunkBatch batch,
+    String label,
+    String message,
+  ) {
+    batch.aborted = true;
+    _chunkBatches[batchMapKey] = batch;
+    SyncProgressDialog.dismiss();
+    SmartDialog.showToast("同步失败：$message，请重新完整发送$label");
   }
 
   void onReceiveBiliAccount(RoomSyncPayload payload) async {
+    if (!await AccountSyncGuard.confirmReceive("哔哩哔哩", source: "远程同步房间")) {
+      return;
+    }
     try {
       var jsonBody = json.decode(payload.content);
       if (jsonBody is! Map) {
@@ -386,6 +455,9 @@ class RemoteSyncRoomController extends BaseController {
   }
 
   void onReceiveDouyuAccount(RoomSyncPayload payload) async {
+    if (!await AccountSyncGuard.confirmReceive("斗鱼", source: "远程同步房间")) {
+      return;
+    }
     try {
       var jsonBody = json.decode(payload.content);
       if (jsonBody is! Map) {
@@ -405,6 +477,9 @@ class RemoteSyncRoomController extends BaseController {
   }
 
   void onReceiveDouyinAccount(RoomSyncPayload payload) async {
+    if (!await AccountSyncGuard.confirmReceive("抖音", source: "远程同步房间")) {
+      return;
+    }
     try {
       var jsonBody = json.decode(payload.content);
       if (jsonBody is! Map) {
@@ -425,6 +500,9 @@ class RemoteSyncRoomController extends BaseController {
   }
 
   void onReceiveKuaishouAccount(RoomSyncPayload payload) async {
+    if (!await AccountSyncGuard.confirmReceive("快手", source: "远程同步房间")) {
+      return;
+    }
     try {
       var jsonBody = json.decode(payload.content);
       if (jsonBody is! Map) {
@@ -450,6 +528,33 @@ class RemoteSyncRoomController extends BaseController {
     }
   }
 
+  void onReceiveHuyaAccount(RoomSyncPayload payload) async {
+    if (!await AccountSyncGuard.confirmReceive("虎牙", source: "远程同步房间")) {
+      return;
+    }
+    try {
+      var jsonBody = json.decode(payload.content);
+      if (jsonBody is! Map) {
+        throw const FormatException("账号数据格式不是对象");
+      }
+      var cookie = jsonBody['cookie']?.toString() ?? "";
+      if (cookie.isEmpty) {
+        throw const FormatException("账号 Cookie 为空");
+      }
+      final expiresAtMs = (jsonBody['cookieExpiresAt'] as num?)?.toInt() ?? 0;
+      HuyaAccountService.instance.setCookie(
+        cookie,
+        expiresAt: expiresAtMs > 0
+            ? DateTime.fromMillisecondsSinceEpoch(expiresAtMs)
+            : null,
+      );
+      SmartDialog.showToast('已同步虎牙账号');
+    } catch (e) {
+      SmartDialog.showToast("同步失败:$e");
+      Log.logPrint(e);
+    }
+  }
+
   /// 接收IPTV频道收藏并写入本地
   void onReceiveIptvFavorite(RoomSyncPayload payload) async {
     try {
@@ -464,7 +569,8 @@ class RemoteSyncRoomController extends BaseController {
         }
       }
       for (final item in jsonBody) {
-        final fav = IptvFavorite.fromJson(Map<String, dynamic>.from(item as Map));
+        final fav =
+            IptvFavorite.fromJson(Map<String, dynamic>.from(item as Map));
         await service.favoriteBox.put(fav.id, fav);
       }
       SmartDialog.showToast("已同步IPTV收藏");
@@ -497,12 +603,18 @@ class RemoteSyncRoomController extends BaseController {
       var overlay = await showOverlayDialog();
       SyncProgressDialog.show(const SyncProgress(stage: "准备发送关注"));
       var users = DBService.instance.getFollowList();
+      final tagNamesByUserId = FollowSyncMerge.buildTagNameIndex(
+        DBService.instance.getFollowTagList(),
+      );
       var resp = await _sendJsonChunks(
         items: users,
         label: "关注",
         action: "SendFavorite",
         overlay: overlay,
-        toJson: (item) => item.toJson(),
+        toJson: (item) => FollowSyncMerge.followToSyncJson(
+          item,
+          tagNamesByUserId,
+        ),
       );
       if (resp.isSuccess) {
         SmartDialog.showToast("已发送关注列表");
@@ -585,6 +697,9 @@ class RemoteSyncRoomController extends BaseController {
         SmartDialog.showToast("未登录哔哩哔哩");
         return;
       }
+      if (!await AccountSyncGuard.confirmSend("哔哩哔哩", channel: "远程同步房间")) {
+        return;
+      }
       SyncProgressDialog.show(const SyncProgress(stage: "发送哔哩哔哩账号"));
 
       var resp = await signalR.sendContent(
@@ -616,6 +731,9 @@ class RemoteSyncRoomController extends BaseController {
       }
       if (!DouyuAccountService.instance.hasCookie.value) {
         SmartDialog.showToast("未配置斗鱼 Cookie");
+        return;
+      }
+      if (!await AccountSyncGuard.confirmSend("斗鱼", channel: "远程同步房间")) {
         return;
       }
       SyncProgressDialog.show(const SyncProgress(stage: "发送斗鱼账号"));
@@ -656,6 +774,9 @@ class RemoteSyncRoomController extends BaseController {
         SmartDialog.showToast("未配置抖音 Cookie");
         return;
       }
+      if (!await AccountSyncGuard.confirmSend("抖音", channel: "远程同步房间")) {
+        return;
+      }
       SyncProgressDialog.show(const SyncProgress(stage: "发送抖音账号"));
 
       var resp = await signalR.sendContent(
@@ -690,6 +811,9 @@ class RemoteSyncRoomController extends BaseController {
         SmartDialog.showToast("未配置快手 Cookie");
         return;
       }
+      if (!await AccountSyncGuard.confirmSend("快手", channel: "远程同步房间")) {
+        return;
+      }
       SyncProgressDialog.show(const SyncProgress(stage: "发送快手账号"));
 
       var resp = await signalR.sendContent(
@@ -704,6 +828,44 @@ class RemoteSyncRoomController extends BaseController {
       );
       if (resp.isSuccess) {
         SmartDialog.showToast("已发送快手账号");
+      } else {
+        SmartDialog.showToast("发送失败:${resp.message}");
+      }
+    } catch (e) {
+      SmartDialog.showToast("同步失败:$e");
+      Log.logPrint(e);
+    } finally {
+      SyncProgressDialog.dismiss();
+    }
+  }
+
+  void syncHuyaAccount() async {
+    try {
+      if (roomUsers.length <= 1) {
+        SmartDialog.showToast("无设备连接");
+        return;
+      }
+      final account = HuyaAccountService.instance;
+      if (!account.hasCookie.value) {
+        SmartDialog.showToast("未配置虎牙 Cookie");
+        return;
+      }
+      if (!await AccountSyncGuard.confirmSend("虎牙", channel: "远程同步房间")) {
+        return;
+      }
+      SyncProgressDialog.show(const SyncProgress(stage: "发送虎牙账号"));
+
+      var resp = await signalR.sendContent(
+        roomName: currentRoomId.value,
+        action: "SendHuyaAccount",
+        overlay: true,
+        content: json.encode({
+          "cookie": account.cookie,
+          "cookieExpiresAt": account.cookieExpiresAtMs.value,
+        }),
+      );
+      if (resp.isSuccess) {
+        SmartDialog.showToast("已发送虎牙账号");
       } else {
         SmartDialog.showToast("发送失败:${resp.message}");
       }
@@ -752,7 +914,9 @@ class RemoteSyncRoomController extends BaseController {
     }
     Utils.showBottomSheet(
       title: "房间信息",
+      scrollable: true,
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           QrImageView(
             data: currentRoomId.value,
@@ -790,8 +954,31 @@ class RemoteSyncRoomController extends BaseController {
     _onDouyuAccountSubscription?.cancel();
     _onDouyinAccountSubscription?.cancel();
     _onKuaishouAccountSubscription?.cancel();
+    _onHuyaAccountSubscription?.cancel();
     _onIptvFavoriteSubscription?.cancel();
     signalR.dispose();
     super.onClose();
   }
+}
+
+typedef _ChunkImporter = Future<BulkImportResult> Function(
+  dynamic rawItems, {
+  bool overwrite,
+  SyncProgressCallback? onProgress,
+});
+
+class _IncomingChunkBatch {
+  final String key;
+  final int chunkTotal;
+  final int itemTotal;
+  int nextIndex = 1;
+  int imported = 0;
+  int skipped = 0;
+  bool aborted = false;
+
+  _IncomingChunkBatch({
+    required this.key,
+    required this.chunkTotal,
+    required this.itemTotal,
+  });
 }

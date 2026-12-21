@@ -5,7 +5,9 @@ import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/models/db/history.dart';
+import 'package:simple_live_app/modules/follow_user/follow_tag_membership.dart';
 import 'package:simple_live_app/services/db_service.dart';
+import 'package:simple_live_app/services/follow_sync_merge.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
@@ -137,6 +139,7 @@ class BulkDataImportService {
       message: "正在解析关注 0/${rawUsers.length}",
     ));
     final users = <FollowUser>[];
+    final tagNamesByUserId = <String, List<String>>{};
     var skipped = 0;
     var processed = 0;
     for (final item in rawUsers) {
@@ -147,11 +150,14 @@ class BulkDataImportService {
         continue;
       }
       try {
-        final user = FollowUser.fromJson(Map<String, dynamic>.from(item));
+        final json = Map<String, dynamic>.from(item);
+        final user = FollowUser.fromJson(json);
         if (user.id.isEmpty || user.roomId.isEmpty || user.siteId.isEmpty) {
           skipped++;
         } else {
           users.add(user);
+          tagNamesByUserId[user.id] =
+              FollowSyncMerge.tagNamesFromFollowJson(json);
         }
       } catch (e) {
         skipped++;
@@ -170,13 +176,13 @@ class BulkDataImportService {
       await DBService.instance.followBox.clear();
     }
     await _putFollows(users, policy, onProgress: onProgress);
-    if (syncTagsFromUserField) {
-      await syncTagsFromFollowUsers(
-        users,
-        policy,
-        onProgress: onProgress,
-      );
-    }
+    await _applyFollowTagNames(
+      users,
+      tagNamesByUserId,
+      policy,
+      overwrite: overwrite,
+      onProgress: onProgress,
+    );
     final result = BulkImportResult(
       total: rawUsers.length,
       imported: users.length,
@@ -190,28 +196,77 @@ class BulkDataImportService {
   static Future<int> syncTagsFromFollowUsers(
       Iterable<FollowUser> users, BulkDataPolicy policy,
       {SyncProgressCallback? onProgress}) async {
-    final tagMap = {
-      for (final tag in DBService.instance.getFollowTagList()) tag.tag: tag,
-    };
+    final list = users.toList();
+    await _applyFollowTagNames(
+      list,
+      const {},
+      policy,
+      overwrite: false,
+      onProgress: onProgress,
+    );
+    return DBService.instance.getFollowTagList().length;
+  }
+
+  /// 将导入载荷中的完整标签名写入关系表，并同步旧字段主标签。
+  static Future<void> _applyFollowTagNames(
+    List<FollowUser> users,
+    Map<String, List<String>> tagNamesByUserId,
+    BulkDataPolicy policy, {
+    required bool overwrite,
+    SyncProgressCallback? onProgress,
+  }) async {
+    if (users.isEmpty) {
+      return;
+    }
+    final tags = DBService.instance.getFollowTagList();
+    final tagsByName = <String, FollowUserTag>{};
+    for (final tag in tags) {
+      if (FollowSyncMerge.isRealTagName(tag.tag)) {
+        tagsByName[FollowSyncMerge.normalizeTagName(tag.tag)] = tag;
+      }
+    }
+
+    final changedTags = <String, FollowUserTag>{};
     final total = users.length;
     var processed = 0;
-    for (final follow in users) {
-      processed++;
-      final tagName = follow.tag.trim().isEmpty ? "全部" : follow.tag.trim();
-      if (tagName == "全部") {
-        await yieldIfNeeded(policy, processed);
-        continue;
-      }
-      var tag = tagMap[tagName];
-      if (tag == null) {
-        tag = await DBService.instance.addFollowTag(tagName);
-        if (tag != null) {
-          tagMap[tagName] = tag;
+
+    if (overwrite) {
+      final importedIds = users.map((item) => item.id).toSet();
+      for (final tag in tags) {
+        final before = tag.userId.length;
+        tag.userId.removeWhere(importedIds.contains);
+        if (tag.userId.length != before) {
+          changedTags[tag.id] = tag;
         }
       }
-      if (tag != null && !tag.userId.contains(follow.id)) {
-        tag.userId.add(follow.id);
+    }
+    final tagMemberIds = <String, Set<String>>{
+      for (final tag in tags) tag.id: tag.userId.toSet(),
+    };
+
+    for (final user in users) {
+      processed++;
+      final names = tagNamesByUserId[user.id] ??
+          FollowSyncMerge.tagNamesFromFollowJson(user.toJson());
+
+      for (final name in names) {
+        var tag = tagsByName[name];
+        if (tag == null) {
+          tag = await DBService.instance.addFollowTag(name);
+          if (tag == null) {
+            continue;
+          }
+          tags.add(tag);
+          tagsByName[name] = tag;
+          tagMemberIds[tag.id] = <String>{};
+        }
+        final members = tagMemberIds[tag.id]!;
+        if (members.add(user.id)) {
+          tag.userId.add(user.id);
+          changedTags[tag.id] = tag;
+        }
       }
+
       await yieldIfNeeded(policy, processed);
       _notifyProgress(
         onProgress,
@@ -221,9 +276,55 @@ class BulkDataImportService {
         verb: "整理",
       );
     }
-    final values = tagMap.values.where((tag) => tag.tag != "全部").toList();
-    await _putTags(values, policy, onProgress: onProgress);
-    return values.length;
+
+    final primaryTagIndex = FollowTagMembership.primaryTagNameIndex(tags);
+    final primaryChangedFollows = <FollowUser>[];
+    for (final user in users) {
+      final primary =
+          primaryTagIndex[user.id] ?? FollowTagMembership.defaultTagName;
+      if (user.tag != primary) {
+        user.tag = primary;
+        primaryChangedFollows.add(user);
+      }
+    }
+
+    if (changedTags.isNotEmpty) {
+      await _putTags(changedTags.values, policy, onProgress: onProgress);
+    }
+    if (primaryChangedFollows.isNotEmpty) {
+      await _putFollows(
+        primaryChangedFollows,
+        policy,
+        onProgress: onProgress,
+      );
+    }
+  }
+
+  static Future<void> _syncPrimaryTagNames(
+    Set<String> followIds,
+    List<FollowUserTag> tags,
+    BulkDataPolicy policy, {
+    SyncProgressCallback? onProgress,
+  }) async {
+    if (followIds.isEmpty) {
+      return;
+    }
+    final primaryIndex = FollowTagMembership.primaryTagNameIndex(tags);
+    final changed = <FollowUser>[];
+    for (final id in followIds) {
+      final follow = DBService.instance.followBox.get(id);
+      if (follow == null) {
+        continue;
+      }
+      final primary = primaryIndex[id] ?? FollowTagMembership.defaultTagName;
+      if (follow.tag != primary) {
+        follow.tag = primary;
+        changed.add(follow);
+      }
+    }
+    if (changed.isNotEmpty) {
+      await _putFollows(changed, policy, onProgress: onProgress);
+    }
   }
 
   static Future<BulkImportResult> importFollowTags(
@@ -277,10 +378,39 @@ class BulkDataImportService {
         verb: "解析",
       );
     }
+    final affectedFollowIds = <String>{};
+    for (final tag in tags) {
+      affectedFollowIds.addAll(tag.userId);
+    }
+
+    List<FollowUserTag> persistedTags;
     if (overwrite) {
       await DBService.instance.tagBox.clear();
+      persistedTags = tags;
+    } else {
+      final localTags = DBService.instance.getFollowTagList();
+      for (final local in localTags) {
+        final sameIdentity = tags.any((incoming) {
+          return incoming.id == local.id ||
+              FollowSyncMerge.normalizeTagName(incoming.tag) ==
+                  FollowSyncMerge.normalizeTagName(local.tag);
+        });
+        if (sameIdentity) {
+          affectedFollowIds.addAll(local.userId);
+        }
+      }
+      persistedTags = FollowSyncMerge.mergeTags(
+        localTags: localTags,
+        incomingTags: tags,
+      );
     }
-    await _putTags(tags, policy, onProgress: onProgress);
+    await _putTags(persistedTags, policy, onProgress: onProgress);
+    await _syncPrimaryTagNames(
+      affectedFollowIds,
+      persistedTags,
+      policy,
+      onProgress: onProgress,
+    );
     final result = BulkImportResult(
       total: rawTags.length,
       imported: tags.length,

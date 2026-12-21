@@ -59,6 +59,10 @@ class LocalStorageService extends GetxService {
   static const String kFollowRefreshOnEnter = "FollowRefreshOnEnter";
   static const String kFollowShowLiveCover = "FollowShowLiveCover";
   static const String kFollowTagPanelExpanded = "FollowTagPanelExpanded";
+  static const String kHistorySortType = "HistorySortType";
+  static const String kHistorySortDescending = "HistorySortDescending";
+  static const String kFollowSortType = "FollowSortType";
+  static const String kFollowSortDescending = "FollowSortDescending";
   static const String kRememberWindowPlacement = "RememberWindowPlacement";
   static const String kDesktopWindowBounds = "DesktopWindowBounds";
   static const String kDesktopWindowMaximized = "DesktopWindowMaximized";
@@ -148,6 +152,8 @@ class LocalStorageService extends GetxService {
   static const String kKuaishouCookie = "KuaishouCookie";
   static const String kKuaishouKww = "KuaishouKww";
   static const String kKuaishouCookieExpiresAt = "KuaishouCookieExpiresAt";
+  static const String kHuyaCookie = "HuyaCookie";
+  static const String kHuyaCookieExpiresAt = "HuyaCookieExpiresAt";
   static const String kStyleColor = "kStyleColor";
   static const String kIsDynamic = "kIsDynamic";
   static const String kBilibiliLoginTip = "BilibiliLoginTip";

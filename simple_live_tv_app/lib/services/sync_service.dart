@@ -13,11 +13,13 @@ import 'package:simple_live_tv_app/app/constant.dart';
 import 'package:simple_live_tv_app/app/event_bus.dart';
 import 'package:simple_live_tv_app/app/log.dart';
 import 'package:simple_live_tv_app/app/utils.dart';
+import 'package:simple_live_tv_app/services/account_sync_guard.dart';
 import 'package:simple_live_tv_app/services/bilibili_account_service.dart';
 import 'package:simple_live_tv_app/services/bulk_data_import_service.dart';
 import 'package:simple_live_tv_app/services/douyin_account_service.dart';
 import 'package:simple_live_tv_app/services/douyu_account_service.dart';
 import 'package:simple_live_tv_app/services/kuaishou_account_service.dart';
+import 'package:simple_live_tv_app/services/huya_account_service.dart';
 import 'package:simple_live_tv_app/services/profile_backup_service.dart';
 import 'package:simple_live_tv_app/widgets/sync_progress_dialog.dart';
 import 'package:udp/udp.dart';
@@ -172,7 +174,8 @@ class SyncService extends GetxService {
         ..post('/sync/account/bilibili', _syncBiliAccountRequest)
         ..post('/sync/account/douyu', _syncDouyuAccountRequest)
         ..post('/sync/account/douyin', _syncDouyinAccountRequest)
-        ..post('/sync/account/kuaishou', _syncKuaishouAccountRequest);
+        ..post('/sync/account/kuaishou', _syncKuaishouAccountRequest)
+        ..post('/sync/account/huya', _syncHuyaAccountRequest);
 
       server = await shelf_io.serve(
         serverRouter,
@@ -287,6 +290,8 @@ class SyncService extends GetxService {
     shelf.Request request,
   ) async {
     try {
+      final overlay =
+          int.parse(request.requestedUri.queryParameters['overlay'] ?? '0');
       final chunk = _readSyncChunk(request);
       final body = await request.readAsString();
       SyncProgressDialog.show(_stageProgress("接收标签", chunk));
@@ -297,17 +302,17 @@ class SyncService extends GetxService {
         throw const FormatException("标签列表格式不是数组");
       }
 
-      SyncProgressDialog.update(
-        SyncProgress(
-          stage: "接收标签",
-          current: chunk.itemEnd,
-          total: chunk.itemTotal,
-          message: "标签成员已随关注数据同步",
-        ),
+      final result = await BulkDataImportService.importFollowTags(
+        jsonBody,
+        overwrite: overlay == 1 && chunk.chunkIndex <= 1,
+        onProgress: _wrapChunkProgress(chunk),
       );
 
       if (chunk.isLastChunk) {
-        SyncProgressDialog.dismiss();
+        _finishSyncImport(
+          successMessage: '已同步标签列表（${result.imported} 条）',
+          eventName: Constant.kUpdateFollow,
+        );
       }
 
       return toJsonResponse({
@@ -447,7 +452,6 @@ class SyncService extends GetxService {
   Future<shelf.Response> _syncBiliAccountRequest(shelf.Request request) async {
     try {
       final body = await request.readAsString();
-      Log.d('_syncBiliAccountRequest: $body');
       final jsonBody = json.decode(body);
       if (jsonBody is! Map) {
         throw const FormatException("账号数据格式不是对象");
@@ -456,6 +460,9 @@ class SyncService extends GetxService {
       final cookie = jsonBody['cookie']?.toString() ?? "";
       if (cookie.isEmpty) {
         throw const FormatException("账号 Cookie 为空");
+      }
+      if (!await AccountSyncGuard.confirmReceive("哔哩哔哩")) {
+        return toJsonResponse({'status': false, 'message': '用户拒绝接收账号'});
       }
 
       BiliBiliAccountService.instance.setCookie(cookie);
@@ -488,6 +495,9 @@ class SyncService extends GetxService {
       if (cookie.isEmpty) {
         throw const FormatException("账号 Cookie 为空");
       }
+      if (!await AccountSyncGuard.confirmReceive("抖音")) {
+        return toJsonResponse({'status': false, 'message': '用户拒绝接收账号'});
+      }
 
       DouyinAccountService.instance.setCookie(cookie);
       SmartDialog.showToast('已同步抖音账号');
@@ -513,6 +523,9 @@ class SyncService extends GetxService {
         throw const FormatException("账号数据格式不是对象");
       }
       final cookie = jsonBody['cookie']?.toString() ?? "";
+      if (!await AccountSyncGuard.confirmReceive("斗鱼")) {
+        return toJsonResponse({'status': false, 'message': '用户拒绝接收账号'});
+      }
       // ltp0/dyDid 为可选续期凭据，旧版本发送端不携带
       DouyuAccountService.instance.setCookie(
         cookie,
@@ -539,6 +552,9 @@ class SyncService extends GetxService {
       if (cookie.isEmpty) {
         throw const FormatException("账号 Cookie 为空");
       }
+      if (!await AccountSyncGuard.confirmReceive("快手")) {
+        return toJsonResponse({'status': false, 'message': '用户拒绝接收账号'});
+      }
       final kww = jsonBody['kww']?.toString() ?? '';
       final expiresAtMs = (jsonBody['cookieExpiresAt'] as num?)?.toInt() ?? 0;
       KuaishouAccountService.instance.setCookie(
@@ -549,6 +565,36 @@ class SyncService extends GetxService {
             : null,
       );
       SmartDialog.showToast('已同步快手账号');
+      return toJsonResponse({'status': true, 'message': 'success'});
+    } catch (e) {
+      return toJsonResponse({'status': false, 'message': e.toString()});
+    }
+  }
+
+  Future<shelf.Response> _syncHuyaAccountRequest(
+    shelf.Request request,
+  ) async {
+    try {
+      final body = await request.readAsString();
+      final jsonBody = json.decode(body);
+      if (jsonBody is! Map) {
+        throw const FormatException("账号数据格式不是对象");
+      }
+      final cookie = jsonBody['cookie']?.toString() ?? '';
+      if (cookie.isEmpty) {
+        throw const FormatException("账号 Cookie 为空");
+      }
+      if (!await AccountSyncGuard.confirmReceive("虎牙")) {
+        return toJsonResponse({'status': false, 'message': '用户拒绝接收账号'});
+      }
+      final expiresAtMs = (jsonBody['cookieExpiresAt'] as num?)?.toInt() ?? 0;
+      HuyaAccountService.instance.setCookie(
+        cookie,
+        expiresAt: expiresAtMs > 0
+            ? DateTime.fromMillisecondsSinceEpoch(expiresAtMs)
+            : null,
+      );
+      SmartDialog.showToast('已同步虎牙账号');
       return toJsonResponse({'status': true, 'message': 'success'});
     } catch (e) {
       return toJsonResponse({'status': false, 'message': e.toString()});

@@ -195,6 +195,8 @@ class Utils {
     required String title,
     required Widget child,
     double maxWidth = 600,
+    // 仅用于非滚动内容（如 Column）；ListView / Expanded 布局需直接拿有界高度
+    bool scrollable = false,
   }) async {
     var result = await showModalBottomSheet(
       context: Get.context!,
@@ -225,7 +227,7 @@ class Utils {
                 ),
               ),
               Expanded(
-                child: child,
+                child: scrollable ? SingleChildScrollView(child: child) : child,
               ),
             ],
           ),
@@ -418,6 +420,9 @@ class Utils {
   }
 
   static String onlineToString(int num) {
+    if (num < 0) {
+      return "-";
+    }
     if (num >= 10000) {
       return "${(num / 10000.0).toStringAsFixed(1)}万";
     }
