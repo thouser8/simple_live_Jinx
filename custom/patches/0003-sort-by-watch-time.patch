@@ -1,6 +1,62 @@
+diff --git a/simple_live_tv_app/lib/modules/follow_user/follow_sort.dart b/simple_live_tv_app/lib/modules/follow_user/follow_sort.dart
+index b8aa8b7..87e738d 100644
+--- a/simple_live_tv_app/lib/modules/follow_user/follow_sort.dart
++++ b/simple_live_tv_app/lib/modules/follow_user/follow_sort.dart
+@@ -1,5 +1,6 @@
+ import 'package:simple_live_tv_app/app/utils/text_sort.dart';
+ import 'package:simple_live_tv_app/models/db/follow_user.dart';
++import 'package:simple_live_tv_app/services/watch_stat_service.dart';
+ 
+ enum FollowSortType {
+   smart,
+@@ -208,10 +209,24 @@ int compareFollowUsers(
+ }
+ 
+ int _compareSmart(FollowUser a, FollowUser b) {
+-  final bucketCompare = _smartBucket(a).compareTo(_smartBucket(b));
+-  if (bucketCompare != 0) {
+-    return bucketCompare;
++  // 1) 直播中的一律排在最前
++  final aLiving = a.liveStatus.value == 2;
++  final bLiving = b.liveStatus.value == 2;
++  if (aLiving != bLiving) {
++    return aLiving ? -1 : 1;
+   }
++  // 2) 同组内按累计观看时长从多到少（本地统计，没看过视为 0）
++  final stat = WatchStatService.instance;
++  final aWatch = stat.secondsOf(a.siteId, a.roomId);
++  final bWatch = stat.secondsOf(b.siteId, b.roomId);
++  if (aWatch != bWatch) {
++    return bWatch.compareTo(aWatch);
++  }
++  // 3) 时长相同：特别关注优先
++  if (a.isSpecialFollow != b.isSpecialFollow) {
++    return a.isSpecialFollow ? -1 : 1;
++  }
++  // 4) 再相同：新关注的在前
+   final timeCompare = b.addTime.compareTo(a.addTime);
+   if (timeCompare != 0) {
+     return timeCompare;
+@@ -219,14 +234,6 @@ int _compareSmart(FollowUser a, FollowUser b) {
+   return a.id.compareTo(b.id);
+ }
+ 
+-int _smartBucket(FollowUser item) {
+-  final living = item.liveStatus.value == 2;
+-  if (item.isSpecialFollow) {
+-    return living ? 0 : 1;
+-  }
+-  return living ? 2 : 3;
+-}
+-
+ int _liveBucket(FollowUser item) {
+   if (item.liveStatus.value == 2) {
+     return 0;
+diff --git a/simple_live_tv_app/lib/services/follow_user_service.dart b/simple_live_tv_app/lib/services/follow_user_service.dart
+index ce19514..169f862 100644
 --- a/simple_live_tv_app/lib/services/follow_user_service.dart
 +++ b/simple_live_tv_app/lib/services/follow_user_service.dart
-@@ -17,6 +17,7 @@
+@@ -20,6 +20,7 @@ import 'package:simple_live_tv_app/modules/follow_user/follow_tag_membership.dar
  import 'package:simple_live_tv_app/services/current_room_service.dart';
  import 'package:simple_live_tv_app/services/db_service.dart';
  import 'package:simple_live_tv_app/services/local_storage_service.dart';
@@ -8,7 +64,7 @@
  
  class FollowUserService extends BasePageController<FollowUser> {
    static const String allTagName = "全部";
-@@ -93,8 +94,15 @@
+@@ -113,10 +114,17 @@ class FollowUserService extends BasePageController<FollowUser> {
      if (list.isNotEmpty) {
        unawaited(_refreshOnHomeStartup());
      }
@@ -17,14 +73,16 @@
 +    WatchStatService.instance.onChanged = _resortByWatchStat;
      initTimer();
      super.onInit();
-+  }
-+
-+  void _resortByWatchStat() {
-+    sortList();
    }
  
++  void _resortByWatchStat() {
++    sortList();
++  }
++
    /// 加载标签实体，并把旧版本"仅存于 FollowUser.tag 字符串"的标签迁移为实体
-@@ -1721,6 +1729,7 @@
+   Future<void> initTagListWithMigration() async {
+     followTagList.assignAll(DBService.instance.getFollowTagList());
+@@ -1915,6 +1923,7 @@ class FollowUserService extends BasePageController<FollowUser> {
  
    @override
    void onClose() {
@@ -32,7 +90,7 @@
      _updateGeneration++;
      updating.value = false;
      _cancelRefreshProgressReset();
-@@ -1934,16 +1943,25 @@
+@@ -2128,16 +2137,25 @@ List<FollowUser> buildHomeList(List<FollowUser> displayList, {int limit = 60}) {
    return displayList.sublist(0, limit);
  }
  
