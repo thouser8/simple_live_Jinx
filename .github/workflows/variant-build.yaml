@@ -7,6 +7,7 @@
 #    stat   : 0002 + 0003（观看时长统计 / 关注排序）
 #    backup : 0011（本地备份 + file_picker 依赖）
 #    rest   : 0001 + 0005 + 0007 + 0010（首页焦点/刷新/隐藏按钮/直播菜单键）
+#    all    : 以上四组全打 = 与主线完全相同的源码（仅包名/应用名不同），用来确认「组合/数据」差异
 #
 #  每个组用独立包名 com.xycz.simple_live_tv.jinx.t.<组名>，可与 debug/main 并存。
 #  本工作流不发邮件、不发失败通知，只看 Actions 结果与 Releases。
@@ -25,6 +26,7 @@ on:
           - stat
           - backup
           - rest
+          - all
 
 permissions:
   contents: write
@@ -80,6 +82,22 @@ jobs:
               add 0005-home-menu-refresh.patch
               add 0007-player-menu-danmaku.patch
               add 0010-home-hide-follow-buttons.patch
+              ;;
+            all)
+              add 0001-home-focus-first-follow.patch
+              add 0002-watch-stat.patch
+              add 0003-sort-by-watch-time.patch
+              add 0004-misans-font.patch
+              add 0005-home-menu-refresh.patch
+              add 0007-player-menu-danmaku.patch
+              add 0010-home-hide-follow-buttons.patch
+              add 0011-local-backup.patch
+              mkdir -p simple_live_tv_app/assets/fonts
+              curl -fsSL "$BASE/simple_live_tv_app/assets/fonts/MiSans-Regular.ttf" \
+                -o simple_live_tv_app/assets/fonts/MiSans-Regular.ttf
+              curl -fsSL "$BASE/simple_live_tv_app/assets/fonts/MiSans-Medium.ttf" \
+                -o simple_live_tv_app/assets/fonts/MiSans-Medium.ttf
+              ls -la simple_live_tv_app/assets/fonts
               ;;
             *)
               echo "::error::未知对照组 which=$WHICH"
