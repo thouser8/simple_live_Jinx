@@ -1,0 +1,2554 @@
+diff --git a/simple_live_tv_app/lib/modules/sync/local_backup_page.dart b/simple_live_tv_app/lib/modules/sync/local_backup_page.dart
+new file mode 100644
+index 0000000..5d5e990
+--- /dev/null
++++ b/simple_live_tv_app/lib/modules/sync/local_backup_page.dart
+@@ -0,0 +1,404 @@
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:file_picker/file_picker.dart';
++import 'package:flutter/foundation.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_screenutil/flutter_screenutil.dart';
++import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
++import 'package:get/get.dart';
++import 'package:simple_live_core/simple_live_core.dart';
++import 'package:simple_live_tv_app/app/app_focus_node.dart';
++import 'package:simple_live_tv_app/app/app_style.dart';
++import 'package:simple_live_tv_app/app/log.dart';
++import 'package:simple_live_tv_app/app/utils.dart';
++import 'package:simple_live_tv_app/services/local_backup_service.dart';
++import 'package:simple_live_tv_app/widgets/app_scaffold.dart';
++import 'package:simple_live_tv_app/widgets/button/highlight_button.dart';
++import 'package:simple_live_tv_app/widgets/button/highlight_list_tile.dart';
++import 'package:simple_live_tv_app/widgets/sync_progress_dialog.dart';
++
++class LocalBackupPage extends StatefulWidget {
++  const LocalBackupPage({super.key});
++
++  @override
++  State<LocalBackupPage> createState() => _LocalBackupPageState();
++}
++
++class _LocalBackupPageState extends State<LocalBackupPage> {
++  final LocalBackupService _service = LocalBackupService.instance;
++
++  bool _settings = true;
++  bool _follows = true;
++  bool _followTags = true;
++  bool _histories = true;
++  bool _shields = true;
++  bool _accounts = true;
++  bool _iptvFavorites = true;
++  bool _busy = false;
++
++  final AppFocusNode _backFocus = AppFocusNode();
++  final AppFocusNode _exportFocus = AppFocusNode();
++  final AppFocusNode _importFocus = AppFocusNode();
++  final Map<String, AppFocusNode> _tileFocus = {
++    "settings": AppFocusNode(),
++    "follows": AppFocusNode(),
++    "followTags": AppFocusNode(),
++    "histories": AppFocusNode(),
++    "shields": AppFocusNode(),
++    "accounts": AppFocusNode(),
++    "iptvFavorites": AppFocusNode(),
++  };
++
++  LocalBackupOptions get _options => LocalBackupOptions(
++        settings: _settings,
++        follows: _follows,
++        followTags: _followTags,
++        histories: _histories,
++        shields: _shields,
++        accounts: _accounts,
++        iptvFavorites: _iptvFavorites,
++      );
++
++  @override
++  void dispose() {
++    _backFocus.dispose();
++    _exportFocus.dispose();
++    _importFocus.dispose();
++    for (final node in _tileFocus.values) {
++      node.dispose();
++    }
++    super.dispose();
++  }
++
++  void _toggle(String id) {
++    if (_busy) return;
++    setState(() {
++      switch (id) {
++        case "settings":
++          _settings = !_settings;
++          break;
++        case "follows":
++          _follows = !_follows;
++          break;
++        case "followTags":
++          _followTags = !_followTags;
++          break;
++        case "histories":
++          _histories = !_histories;
++          break;
++        case "shields":
++          _shields = !_shields;
++          break;
++        case "accounts":
++          _accounts = !_accounts;
++          break;
++        case "iptvFavorites":
++          _iptvFavorites = !_iptvFavorites;
++          break;
++      }
++    });
++  }
++
++  String _cleanError(Object e) {
++    final text =
++        e.toString().replaceFirst(RegExp(r'^(FormatException|Exception):\s*'), '').trim();
++    return text.isEmpty ? e.toString() : text;
++  }
++
++  Future<void> _export() async {
++    if (_busy) return;
++    if (!_options.anySelected) {
++      SmartDialog.showToast("请至少勾选一个项目");
++      return;
++    }
++    if (_accounts) {
++      final confirmed = await Utils.showAlertDialog(
++        "导出的备份文件将包含已登录账号的 Cookie。\n\n"
++        "请妥善保管备份文件，不要发送到公开群聊或公共网盘。",
++        title: "账号备份风险",
++        confirm: "继续导出",
++        cancel: "取消",
++      );
++      if (!confirmed) return;
++    }
++    setState(() => _busy = true);
++    try {
++      final content = _service.exportJson(_options);
++      final now = DateTime.now();
++      String two(int n) => n.toString().padLeft(2, "0");
++      final stamp = "${now.year}${two(now.month)}${two(now.day)}_"
++          "${two(now.hour)}${two(now.minute)}${two(now.second)}";
++      final fileName = "JinxTV_Backup_$stamp.json";
++      final inlineSave = Platform.isAndroid || Platform.isIOS || kIsWeb;
++      final path = await FilePicker.platform.saveFile(
++        dialogTitle: "保存备份文件",
++        type: FileType.custom,
++        allowedExtensions: ["json"],
++        fileName: fileName,
++        bytes: inlineSave ? utf8.encode(content) : null,
++      );
++      if (path == null) {
++        return;
++      }
++      if (!inlineSave && !kIsWeb) {
++        await File(path).writeAsString(content);
++      }
++      SmartDialog.showToast("已导出：$fileName");
++    } catch (e) {
++      Log.logPrint(e);
++      SmartDialog.showToast("导出失败：${_cleanError(e)}");
++    } finally {
++      if (mounted) {
++        setState(() => _busy = false);
++      }
++    }
++  }
++
++  Future<void> _import() async {
++    if (_busy) return;
++    if (!_options.anySelected) {
++      SmartDialog.showToast("请至少勾选一个项目");
++      return;
++    }
++    if (_accounts) {
++      final confirmed = await Utils.showAlertDialog(
++        "导入会恢复备份文件中的登录 Cookie，并覆盖本机对应账号的登录状态。\n\n"
++        "请确认备份文件来自你本人或可信设备。",
++        title: "账号恢复",
++        confirm: "继续导入",
++        cancel: "取消",
++      );
++      if (!confirmed) return;
++    }
++    FilePickerResult? picked;
++    try {
++      picked = await FilePicker.platform.pickFiles(
++        dialogTitle: "选择备份文件",
++        type: FileType.any,
++      );
++    } catch (e) {
++      Log.logPrint(e);
++      SmartDialog.showToast("打开文件选择器失败：${_cleanError(e)}");
++      return;
++    }
++    if (picked == null || picked.files.isEmpty) {
++      return;
++    }
++    final file = picked.files.single;
++    if (file.size > 50 * 1024 * 1024) {
++      SmartDialog.showToast("备份文件过大（超过 50 MB），已取消");
++      return;
++    }
++    setState(() => _busy = true);
++    SyncProgressDialog.show(const SyncProgress(stage: "正在读取备份文件"));
++    try {
++      String content;
++      final filePath = file.path;
++      if (filePath != null && filePath.isNotEmpty) {
++        content = await File(filePath).readAsString();
++      } else if (file.bytes != null) {
++        content = utf8.decode(file.bytes!);
++      } else {
++        throw const FormatException("无法读取所选文件");
++      }
++      final report = await _service.importContent(
++        content,
++        options: _options,
++        onProgress: SyncProgressDialog.update,
++      );
++      SyncProgressDialog.dismiss();
++      await _showInfoDialog(
++        report.hasFailure ? "导入完成（有项目未完全成功）" : "导入完成",
++        report.toText(),
++      );
++    } catch (e) {
++      SyncProgressDialog.dismiss();
++      Log.logPrint(e);
++      await _showInfoDialog("导入失败", _cleanError(e));
++    } finally {
++      if (mounted) {
++        setState(() => _busy = false);
++      }
++    }
++  }
++
++  Future<void> _showInfoDialog(String title, String message) async {
++    await Get.dialog(
++      AlertDialog(
++        shape: RoundedRectangleBorder(borderRadius: AppStyle.radius16),
++        titlePadding: AppStyle.edgeInsetsA24.copyWith(left: 48.w, right: 48.w),
++        contentPadding: AppStyle.edgeInsetsA24.copyWith(left: 48.w, right: 48.w),
++        insetPadding: AppStyle.edgeInsetsA16,
++        actionsPadding: AppStyle.edgeInsetsA16,
++        surfaceTintColor: Colors.transparent,
++        backgroundColor: Get.theme.cardColor,
++        title: Text(title, style: AppStyle.titleStyleWhite),
++        content: SizedBox(
++          width: 1000.w,
++          child: SingleChildScrollView(
++            child: SelectableText(
++              message,
++              style: AppStyle.textStyleWhite.copyWith(height: 1.6),
++            ),
++          ),
++        ),
++        actions: [
++          TextButton(
++            autofocus: true,
++            onPressed: () => Get.back(),
++            child: Text("知道了", style: AppStyle.textStyleWhite),
++          ),
++        ],
++      ),
++      barrierDismissible: false,
++    );
++  }
++
++  Widget _buildTile({
++    required String id,
++    required String title,
++    required String subtitle,
++    required IconData icon,
++    required bool value,
++  }) {
++    return Padding(
++      padding: AppStyle.edgeInsetsV8,
++      child: HighlightListTile(
++        focusNode: _tileFocus[id]!,
++        title: title,
++        subtitle: subtitle,
++        leading: Icon(icon),
++        trailing: Icon(value ? Icons.check_circle : Icons.circle_outlined),
++        onTap: () => _toggle(id),
++      ),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return AppScaffold(
++      child: Column(
++        children: [
++          AppStyle.vGap24,
++          Row(
++            crossAxisAlignment: CrossAxisAlignment.center,
++            children: [
++              AppStyle.hGap48,
++              HighlightButton(
++                focusNode: _backFocus,
++                iconData: Icons.arrow_back,
++                text: "返回",
++                autofocus: true,
++                onTap: () {
++                  Get.back();
++                },
++              ),
++              AppStyle.hGap32,
++              Text(
++                "本地备份与恢复",
++                style: AppStyle.titleStyleWhite.copyWith(
++                  fontSize: 36.w,
++                  fontWeight: FontWeight.bold,
++                ),
++              ),
++            ],
++          ),
++          AppStyle.vGap16,
++          Expanded(
++            child: Center(
++              child: SizedBox(
++                width: 1100.w,
++                child: ListView(
++                  padding: AppStyle.edgeInsetsA24,
++                  children: [
++                    Text(
++                      "勾选需要导出或恢复的项目。导入只处理勾选的项目，并会覆盖本机对应项目的现有数据；"
++                      "文件里不认识的字段会忽略，能识别的别名写法会自动转换。",
++                      style: AppStyle.subTextStyleWhite,
++                    ),
++                    AppStyle.vGap16,
++                    _buildTile(
++                      id: "settings",
++                      title: "设置项",
++                      subtitle: "播放器、弹幕、界面等偏好设置（不含 WebDAV 凭据）",
++                      icon: Icons.settings_outlined,
++                      value: _settings,
++                    ),
++                    _buildTile(
++                      id: "follows",
++                      title: "关注列表",
++                      subtitle: "关注的主播与直播间",
++                      icon: Icons.favorite_border,
++                      value: _follows,
++                    ),
++                    _buildTile(
++                      id: "followTags",
++                      title: "关注标签",
++                      subtitle: "自定义标签及标签下的主播",
++                      icon: Icons.label_outline,
++                      value: _followTags,
++                    ),
++                    _buildTile(
++                      id: "histories",
++                      title: "观看历史",
++                      subtitle: "最近观看过的直播间记录",
++                      icon: Icons.history,
++                      value: _histories,
++                    ),
++                    _buildTile(
++                      id: "shields",
++                      title: "弹幕屏蔽词",
++                      subtitle: "弹幕关键词屏蔽列表",
++                      icon: Icons.shield_outlined,
++                      value: _shields,
++                    ),
++                    _buildTile(
++                      id: "accounts",
++                      title: "已登录账号",
++                      subtitle: "哔哩哔哩 / 斗鱼 / 抖音 / 快手 / 虎牙 Cookie",
++                      icon: Icons.account_circle_outlined,
++                      value: _accounts,
++                    ),
++                    _buildTile(
++                      id: "iptvFavorites",
++                      title: "IPTV 收藏",
++                      subtitle: "收藏的电视频道",
++                      icon: Icons.live_tv_outlined,
++                      value: _iptvFavorites,
++                    ),
++                    AppStyle.vGap24,
++                    Row(
++                      mainAxisAlignment: MainAxisAlignment.center,
++                      children: [
++                        HighlightButton(
++                          focusNode: _exportFocus,
++                          iconData: Icons.save_alt,
++                          text: "导出备份文件",
++                          onTap: _export,
++                        ),
++                        AppStyle.hGap32,
++                        HighlightButton(
++                          focusNode: _importFocus,
++                          iconData: Icons.file_open_outlined,
++                          text: "导入备份文件",
++                          onTap: _import,
++                        ),
++                      ],
++                    ),
++                    AppStyle.vGap24,
++                    Text(
++                      "支持导入上游及其他 Simple Live 分支导出的 JSON 备份；"
++                      "字段写法不同会自动转换成可识别的格式，并在导入后逐项列出成功与失败的项目。",
++                      style: AppStyle.subTextStyleWhite,
++                    ),
++                  ],
++                ),
++              ),
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++}
+diff --git a/simple_live_tv_app/lib/modules/sync/sync_page.dart b/simple_live_tv_app/lib/modules/sync/sync_page.dart
+index 2b04830..4d6296d 100644
+--- a/simple_live_tv_app/lib/modules/sync/sync_page.dart
++++ b/simple_live_tv_app/lib/modules/sync/sync_page.dart
+@@ -42,6 +42,15 @@ class SyncPage extends GetView<SyncController> {
+                 ),
+               ),
+               const Spacer(),
++              HighlightButton(
++                focusNode: AppFocusNode(),
++                iconData: Icons.folder_outlined,
++                text: "本地备份",
++                onTap: () {
++                  Get.toNamed(RoutePath.kLocalBackup);
++                },
++              ),
++              AppStyle.hGap16,
+               HighlightButton(
+                 focusNode: AppFocusNode(),
+                 iconData: Icons.cloud_outlined,
+diff --git a/simple_live_tv_app/lib/routes/app_pages.dart b/simple_live_tv_app/lib/routes/app_pages.dart
+index 6028f3b..9227288 100644
+--- a/simple_live_tv_app/lib/routes/app_pages.dart
++++ b/simple_live_tv_app/lib/routes/app_pages.dart
+@@ -37,6 +37,7 @@ import 'package:simple_live_tv_app/modules/settings/settings_controller.dart';
+ import 'package:simple_live_tv_app/modules/settings/settings_page.dart';
+ import 'package:simple_live_tv_app/modules/sync/sync_controller.dart';
+ import 'package:simple_live_tv_app/modules/sync/sync_page.dart';
++import 'package:simple_live_tv_app/modules/sync/local_backup_page.dart';
+ import 'package:simple_live_tv_app/modules/sync/webdav/webdav_config_page.dart';
+ import 'package:simple_live_tv_app/modules/sync/webdav/webdav_controller.dart';
+ import 'package:simple_live_tv_app/modules/sync/webdav/webdav_page.dart';
+@@ -77,6 +78,10 @@ class AppPages {
+       name: RoutePath.kWebDAVConfig,
+       page: () => const WebDavConfigPage(),
+     ),
++    GetPage(
++      name: RoutePath.kLocalBackup,
++      page: () => const LocalBackupPage(),
++    ),
+ 
+     // 关注
+     GetPage(
+diff --git a/simple_live_tv_app/lib/routes/route_path.dart b/simple_live_tv_app/lib/routes/route_path.dart
+index bea8e5e..2d55d76 100644
+--- a/simple_live_tv_app/lib/routes/route_path.dart
++++ b/simple_live_tv_app/lib/routes/route_path.dart
+@@ -13,6 +13,9 @@ class RoutePath {
+ 
+   static const kWebDAVConfig = "/sync/webdav/config";
+ 
++  /// 本地备份与恢复
++  static const kLocalBackup = "/sync/local_backup";
++
+   /// 搜索房间
+   static const kSearchRoom = "/search/room";
+ 
+diff --git a/simple_live_tv_app/lib/services/local_backup_service.dart b/simple_live_tv_app/lib/services/local_backup_service.dart
+new file mode 100644
+index 0000000..6e22101
+--- /dev/null
++++ b/simple_live_tv_app/lib/services/local_backup_service.dart
+@@ -0,0 +1,2069 @@
++import 'dart:async';
++import 'dart:convert';
++
++import 'package:simple_live_core/simple_live_core.dart';
++import 'package:simple_live_tv_app/app/constant.dart';
++import 'package:simple_live_tv_app/app/controller/app_settings_controller.dart';
++import 'package:simple_live_tv_app/app/event_bus.dart';
++import 'package:simple_live_tv_app/app/log.dart';
++import 'package:simple_live_tv_app/models/db/iptv_favorite.dart';
++import 'package:simple_live_tv_app/services/bilibili_account_service.dart';
++import 'package:simple_live_tv_app/services/bulk_data_import_service.dart';
++import 'package:simple_live_tv_app/services/douyin_account_service.dart';
++import 'package:simple_live_tv_app/services/douyu_account_service.dart';
++import 'package:simple_live_tv_app/services/huya_account_service.dart';
++import 'package:simple_live_tv_app/services/iptv_service.dart';
++import 'package:simple_live_tv_app/services/kuaishou_account_service.dart';
++import 'package:simple_live_tv_app/services/local_storage_service.dart';
++import 'package:simple_live_tv_app/services/profile_backup_service.dart';
++
++/// 本地备份可勾选的项目
++class LocalBackupOptions {
++  final bool settings;
++  final bool follows;
++  final bool followTags;
++  final bool histories;
++  final bool shields;
++  final bool accounts;
++  final bool iptvFavorites;
++
++  const LocalBackupOptions({
++    this.settings = true,
++    this.follows = true,
++    this.followTags = true,
++    this.histories = true,
++    this.shields = true,
++    this.accounts = true,
++    this.iptvFavorites = true,
++  });
++
++  bool get anySelected =>
++      settings ||
++      follows ||
++      followTags ||
++      histories ||
++      shields ||
++      accounts ||
++      iptvFavorites;
++}
++
++enum LocalBackupItemStatus { ok, partial, failed, skipped }
++
++class LocalBackupItemResult {
++  final String title;
++  final LocalBackupItemStatus status;
++  final String detail;
++
++  const LocalBackupItemResult(this.title, this.status, this.detail);
++
++  String get symbol {
++    switch (status) {
++      case LocalBackupItemStatus.ok:
++        return "✓";
++      case LocalBackupItemStatus.partial:
++        return "!";
++      case LocalBackupItemStatus.failed:
++        return "✗";
++      case LocalBackupItemStatus.skipped:
++        return "-";
++    }
++  }
++}
++
++class LocalBackupImportReport {
++  final List<LocalBackupItemResult> items;
++  final List<String> notes;
++
++  LocalBackupImportReport({required this.items, List<String>? notes})
++      : notes = notes ?? const [];
++
++  bool get hasFailure => items.any(
++        (e) =>
++            e.status == LocalBackupItemStatus.failed ||
++            e.status == LocalBackupItemStatus.partial,
++      );
++
++  String toText() {
++    final ok = items.where((e) => e.status == LocalBackupItemStatus.ok).length;
++    final partial =
++        items.where((e) => e.status == LocalBackupItemStatus.partial).length;
++    final failed =
++        items.where((e) => e.status == LocalBackupItemStatus.failed).length;
++    final skipped =
++        items.where((e) => e.status == LocalBackupItemStatus.skipped).length;
++    final buffer = StringBuffer()
++      ..writeln(
++        "成功 $ok 项"
++        "${partial > 0 ? "，部分成功 $partial 项" : ""}"
++        "${failed > 0 ? "，失败 $failed 项" : ""}"
++        "${skipped > 0 ? "，跳过 $skipped 项" : ""}",
++      );
++    for (final item in items) {
++      buffer.writeln("${item.symbol} ${item.title}：${item.detail}");
++    }
++    if (notes.isNotEmpty) {
++      buffer.writeln();
++      buffer.writeln("兼容处理：");
++      for (final note in notes) {
++        buffer.writeln("· $note");
++      }
++    }
++    return buffer.toString().trimRight();
++  }
++}
++
++/// 本地文件导入导出：
++/// · 导出：按勾选项生成上游 simple_live_profile 格式 JSON
++/// · 导入：兼容上游 / 旧版 / 各分支常见别名，先归一成上游字段再逐项导入，
++///   每一项独立捕获错误，最后逐项汇报成功 / 失败。
++const Set<String> _accountCookieKeys = {
++  "BilibiliCookie",
++  "DouyinCookie",
++  "DouyuCookie",
++  "DouyuLtp0",
++  "DouyuPassportDid",
++  "KuaishouCookie",
++  "KuaishouKww",
++  "KuaishouCookieExpiresAt",
++  "HuyaCookie",
++  "HuyaCookieExpiresAt",
++};
++
++const Set<String> _excludedSettingKeys = {
++  "FirstRun",
++  "WebDAVUri",
++  "WebDAVUser",
++  "kWebDAVPassword",
++  "kWebDAVLastUploadTime",
++  "kWebDAVLastRecoverTime",
++  "DouyuDeviceId",
++};
++
++class LocalBackupService {
++  static final LocalBackupService instance = LocalBackupService._();
++
++  LocalBackupService._();
++
++  String exportJson(LocalBackupOptions options) {
++    final base = ProfileBackupService.instance.exportProfileMap(
++      includeAccounts: options.accounts,
++    );
++    final result = <String, dynamic>{
++      "schema": base["schema"],
++      "schemaVersion": base["schemaVersion"],
++      "appVersion": base["appVersion"],
++      "platform": base["platform"],
++      "exportedAt": base["exportedAt"],
++    };
++
++    Map<dynamic, dynamic> settings = {};
++    if (options.settings) {
++      final rawSettings = base["settings"];
++      if (rawSettings is Map) {
++        for (final entry in rawSettings.entries) {
++          final key = entry.key.toString();
++          final nk = _normKey(key);
++          if (_accountCookieKeys.contains(key)) continue;
++          if (_excludedSettingKeys.contains(key)) continue;
++          if (nk.startsWith("webdav")) continue;
++          settings[key] = entry.value;
++        }
++      }
++      result["settings"] = settings;
++    }
++    if (options.accounts) {
++      result["accounts"] = base["accounts"];
++    }
++    if (options.shields) {
++      result["danmuShield"] = base["danmuShield"];
++    }
++    if (options.follows) {
++      result["followUsers"] = base["followUsers"];
++    }
++    if (options.followTags) {
++      result["followUserTags"] = base["followUserTags"];
++    }
++    if (options.histories) {
++      result["histories"] = base["histories"];
++    }
++    if (options.iptvFavorites) {
++      result["iptvFavorites"] = base["iptvFavorites"];
++    }
++
++    int listLen(String key) {
++      final v = result[key];
++      return v is List ? v.length : 0;
++    }
++
++    int shieldLen() {
++      final v = result["danmuShield"];
++      if (v is Map) {
++        final keywords = v["keywords"];
++        if (keywords is List) return keywords.length;
++        final raw = v["raw"];
++        if (raw is List) return raw.length;
++      }
++      return 0;
++    }
++
++    int accountLen() {
++      final v = result["accounts"];
++      if (v is Map) {
++        final items = v["items"];
++        if (items is List) return items.length;
++      }
++      return 0;
++    }
++
++    result["summary"] = {
++      "settingCount": settings.length,
++      "keywordShieldCount": shieldLen(),
++      "userShieldCount": 0,
++      "followUserCount": listLen("followUsers"),
++      "followTagCount": listLen("followUserTags"),
++      "historyCount": listLen("histories"),
++      "iptvPlaylistCount": 0,
++      "iptvFavoriteCount": listLen("iptvFavorites"),
++      "accountCount": accountLen(),
++    };
++    return const JsonEncoder.withIndent("  ").convert(result);
++  }
++
++  Future<LocalBackupImportReport> importContent(
++    String rawText, {
++    required LocalBackupOptions options,
++    SyncProgressCallback? onProgress,
++  }) async {
++    final parsed = _parseBackup(rawText);
++    final items = <LocalBackupItemResult>[];
++
++    if (options.settings) {
++      items.add(await _importSettings(parsed.settings, onProgress));
++    }
++    if (options.follows) {
++      items.add(await _importFollows(parsed.followUsers, onProgress));
++    }
++    if (options.followTags) {
++      items.add(await _importFollowTags(parsed.followTags, onProgress));
++    }
++    if (options.histories) {
++      items.add(await _importHistories(parsed.histories, onProgress));
++    }
++    if (options.shields) {
++      items.add(await _importShields(parsed.shields, onProgress));
++    }
++    if (options.iptvFavorites) {
++      items.add(await _importIptvFavorites(parsed.iptvFavorites, onProgress));
++    }
++    if (options.accounts) {
++      items.add(await _importAccounts(parsed.accounts, onProgress));
++    }
++    return LocalBackupImportReport(items: items, notes: parsed.notes);
++  }
++
++  Future<LocalBackupItemResult> _importSettings(
++    Map<String, dynamic>? settings,
++    SyncProgressCallback? onProgress,
++  ) async {
++    const title = "设置项";
++    if (settings == null) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "备份文件中没有设置项",
++      );
++    }
++    if (settings.isEmpty) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "文件中的设置项为空",
++      );
++    }
++    try {
++      onProgress?.call(const SyncProgress(stage: "导入设置项"));
++      final box = LocalStorageService.instance.settingsBox;
++      final staleKeys = box.keys.where((key) {
++        final k = key.toString();
++        return _shouldClearSetting(k);
++      }).toList();
++      if (staleKeys.isNotEmpty) {
++        await box.deleteAll(staleKeys);
++      }
++      final values = <dynamic, dynamic>{};
++      for (final entry in settings.entries) {
++        final key = entry.key;
++        if (_shouldClearSetting(key)) {
++          values[key] = entry.value;
++        }
++      }
++      if (values.isEmpty) {
++        return const LocalBackupItemResult(
++          title,
++          LocalBackupItemStatus.skipped,
++          "文件中的设置项均为本机专属或不支持的项目",
++        );
++      }
++      await box.putAll(values);
++      AppSettingsController.instance.onInit();
++      Log.i("本地备份：已导入设置项 ${values.length} 项");
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.ok,
++        "成功导入 ${values.length} 项设置",
++      );
++    } catch (e) {
++      Log.logPrint(e);
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.failed,
++        "导入失败：${_errorText(e)}",
++      );
++    }
++  }
++
++  bool _shouldClearSetting(String key) {
++    if (_excludedSettingKeys.contains(key)) return false;
++    if (_accountCookieKeys.contains(key)) return false;
++    if (_normKey(key).startsWith("webdav")) return false;
++    return true;
++  }
++
++  Future<LocalBackupItemResult> _importFollows(
++    List<dynamic>? users,
++    SyncProgressCallback? onProgress,
++  ) async {
++    const title = "关注列表";
++    if (users == null) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "备份文件中没有关注列表",
++      );
++    }
++    if (users.isEmpty) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "文件中的关注列表为空",
++      );
++    }
++    try {
++      onProgress?.call(const SyncProgress(stage: "导入关注列表"));
++      final result = await BulkDataImportService.importFollowUsers(
++        users,
++        overwrite: true,
++        onProgress: onProgress,
++      );
++      EventBus.instance.emit(Constant.kUpdateFollow, 0);
++      if (result.imported == 0) {
++        return LocalBackupItemResult(
++          title,
++          LocalBackupItemStatus.failed,
++          "没有可导入的有效关注${result.skipped > 0 ? "（跳过异常 ${result.skipped} 条）" : ""}",
++        );
++      }
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.ok,
++        "成功导入 ${result.imported} 个"
++        "${result.skipped > 0 ? "，跳过异常 ${result.skipped} 条" : ""}",
++      );
++    } catch (e) {
++      Log.logPrint(e);
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.failed,
++        "导入失败：${_errorText(e)}",
++      );
++    }
++  }
++
++  Future<LocalBackupItemResult> _importFollowTags(
++    List<dynamic>? tags,
++    SyncProgressCallback? onProgress,
++  ) async {
++    const title = "关注标签";
++    if (tags == null) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "备份文件中没有关注标签",
++      );
++    }
++    if (tags.isEmpty) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "文件中的关注标签为空",
++      );
++    }
++    try {
++      onProgress?.call(const SyncProgress(stage: "导入关注标签"));
++      final result = await BulkDataImportService.importFollowTags(
++        tags,
++        overwrite: true,
++        onProgress: onProgress,
++      );
++      EventBus.instance.emit(Constant.kUpdateFollow, 0);
++      if (result.imported == 0) {
++        return LocalBackupItemResult(
++          title,
++          LocalBackupItemStatus.failed,
++          "没有可导入的有效标签${result.skipped > 0 ? "（跳过异常 ${result.skipped} 条）" : ""}",
++        );
++      }
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.ok,
++        "成功导入 ${result.imported} 个"
++        "${result.skipped > 0 ? "，跳过异常 ${result.skipped} 条" : ""}",
++      );
++    } catch (e) {
++      Log.logPrint(e);
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.failed,
++        "导入失败：${_errorText(e)}",
++      );
++    }
++  }
++
++  Future<LocalBackupItemResult> _importHistories(
++    List<dynamic>? histories,
++    SyncProgressCallback? onProgress,
++  ) async {
++    const title = "观看历史";
++    if (histories == null) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "备份文件中没有观看历史",
++      );
++    }
++    if (histories.isEmpty) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "文件中的观看历史为空",
++      );
++    }
++    try {
++      onProgress?.call(const SyncProgress(stage: "导入观看历史"));
++      final result = await BulkDataImportService.importHistories(
++        histories,
++        overwrite: true,
++        onProgress: onProgress,
++      );
++      EventBus.instance.emit(Constant.kUpdateHistory, 0);
++      if (result.imported == 0) {
++        return LocalBackupItemResult(
++          title,
++          LocalBackupItemStatus.failed,
++          "没有可导入的有效历史${result.skipped > 0 ? "（跳过异常 ${result.skipped} 条）" : ""}",
++        );
++      }
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.ok,
++        "成功导入 ${result.imported} 条"
++        "${result.skipped > 0 ? "，跳过异常 ${result.skipped} 条" : ""}",
++      );
++    } catch (e) {
++      Log.logPrint(e);
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.failed,
++        "导入失败：${_errorText(e)}",
++      );
++    }
++  }
++
++  Future<LocalBackupItemResult> _importShields(
++    List<String>? shields,
++    SyncProgressCallback? onProgress,
++  ) async {
++    const title = "弹幕屏蔽词";
++    if (shields == null) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "备份文件中没有弹幕屏蔽词",
++      );
++    }
++    if (shields.isEmpty) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "文件中的弹幕屏蔽词为空",
++      );
++    }
++    try {
++      onProgress?.call(const SyncProgress(stage: "导入弹幕屏蔽词"));
++      final result = await BulkDataImportService.importShieldValues(
++        shields,
++        overwrite: true,
++        onProgress: onProgress,
++      );
++      if (result.imported == 0) {
++        return LocalBackupItemResult(
++          title,
++          LocalBackupItemStatus.failed,
++          "没有可导入的有效屏蔽词${result.skipped > 0 ? "（跳过异常 ${result.skipped} 条）" : ""}",
++        );
++      }
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.ok,
++        "成功导入 ${result.imported} 条"
++        "${result.skipped > 0 ? "，跳过异常 ${result.skipped} 条" : ""}",
++      );
++    } catch (e) {
++      Log.logPrint(e);
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.failed,
++        "导入失败：${_errorText(e)}",
++      );
++    }
++  }
++
++  Future<LocalBackupItemResult> _importIptvFavorites(
++    List<dynamic>? favorites,
++    SyncProgressCallback? onProgress,
++  ) async {
++    const title = "IPTV 收藏";
++    if (favorites == null) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "备份文件中没有 IPTV 收藏",
++      );
++    }
++    if (favorites.isEmpty) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "文件中的 IPTV 收藏为空",
++      );
++    }
++    try {
++      onProgress?.call(const SyncProgress(stage: "导入 IPTV 收藏"));
++      final box = IptvService.instance.favoriteBox;
++      await box.clear();
++      var imported = 0;
++      var skipped = 0;
++      for (final item in favorites) {
++        if (item is! Map) {
++          skipped++;
++          continue;
++        }
++        try {
++          final favorite = IptvFavorite.fromJson(
++            Map<String, dynamic>.from(item),
++          );
++          if (favorite.url.trim().isEmpty || favorite.name.trim().isEmpty) {
++            skipped++;
++            continue;
++          }
++          await box.put(favorite.id, favorite);
++          imported++;
++        } catch (_) {
++          skipped++;
++        }
++      }
++      if (imported == 0) {
++        return LocalBackupItemResult(
++          title,
++          LocalBackupItemStatus.failed,
++          "没有可导入的有效 IPTV 收藏${skipped > 0 ? "（跳过异常 $skipped 条）" : ""}",
++        );
++      }
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.ok,
++        "成功导入 $imported 条${skipped > 0 ? "，跳过异常 $skipped 条" : ""}",
++      );
++    } catch (e) {
++      Log.logPrint(e);
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.failed,
++        "导入失败：${_errorText(e)}",
++      );
++    }
++  }
++
++  Future<LocalBackupItemResult> _importAccounts(
++    List<Map<String, dynamic>>? accounts,
++    SyncProgressCallback? onProgress,
++  ) async {
++    const title = "已登录账号";
++    if (accounts == null || accounts.isEmpty) {
++      return const LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.skipped,
++        "备份文件中没有账号信息",
++      );
++    }
++    onProgress?.call(const SyncProgress(stage: "导入账号"));
++    final successSites = <String>[];
++    final failures = <String>[];
++
++    for (final item in accounts) {
++      final site = (item["siteId"] ?? "").toString();
++      final hasCookie = item["hasCookie"] == true;
++      final cookie = item["cookie"]?.toString();
++      final label = _siteLabel(site);
++      if (site.isEmpty) {
++        failures.add("缺少站点标识");
++        continue;
++      }
++      if (!hasCookie || cookie == null) {
++        failures.add("$label：缺少 Cookie 字段");
++        continue;
++      }
++      try {
++        switch (site) {
++          case Constant.kBiliBili:
++            BiliBiliAccountService.instance.setCookie(cookie);
++            if (cookie.isNotEmpty) {
++              unawaited(BiliBiliAccountService.instance.loadUserInfo());
++            }
++            break;
++          case Constant.kDouyu:
++            DouyuAccountService.instance.setCookie(
++              cookie,
++              ltp0: item["ltp0"]?.toString(),
++              dyDid: item["dyDid"]?.toString(),
++            );
++            break;
++          case Constant.kDouyin:
++            if (cookie.isEmpty) {
++              DouyinAccountService.instance.clearCookie();
++            } else {
++              DouyinAccountService.instance.setCookie(cookie);
++            }
++            break;
++          case Constant.kKuaishou:
++            if (cookie.isEmpty) {
++              KuaishouAccountService.instance.clearCookie();
++            } else {
++              final expiresAtMs = _toInt(item["cookieExpiresAt"]);
++              KuaishouAccountService.instance.setCookie(
++                cookie,
++                kww: item["kww"]?.toString(),
++                expiresAt: expiresAtMs > 0
++                    ? DateTime.fromMillisecondsSinceEpoch(expiresAtMs)
++                    : null,
++              );
++            }
++            break;
++          case Constant.kHuya:
++            if (cookie.isEmpty) {
++              HuyaAccountService.instance.clearCookie();
++            } else {
++              final expiresAtMs = _toInt(item["cookieExpiresAt"]);
++              HuyaAccountService.instance.setCookie(
++                cookie,
++                expiresAt: expiresAtMs > 0
++                    ? DateTime.fromMillisecondsSinceEpoch(expiresAtMs)
++                    : null,
++              );
++            }
++            break;
++          default:
++            failures.add("未知站点 $site");
++            continue;
++        }
++        if (!successSites.contains(label)) {
++          successSites.add(label);
++        }
++      } catch (e) {
++        failures.add("$label：${_errorText(e)}");
++      }
++    }
++
++    if (successSites.isEmpty) {
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.failed,
++        failures.isEmpty ? "没有可导入的账号" : "失败：${failures.join("；")}",
++      );
++    }
++    if (failures.isNotEmpty) {
++      return LocalBackupItemResult(
++        title,
++        LocalBackupItemStatus.partial,
++        "成功：${successSites.join("、")}；失败：${failures.join("；")}",
++      );
++    }
++    return LocalBackupItemResult(
++      title,
++      LocalBackupItemStatus.ok,
++      "成功恢复：${successSites.join("、")}",
++    );
++  }
++}
++
++String _errorText(Object e) {
++  final text = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
++  return text.isEmpty ? e.toString() : text;
++}
++
++String _siteLabel(String site) {
++  switch (site) {
++    case Constant.kBiliBili:
++      return "哔哩哔哩";
++    case Constant.kDouyu:
++      return "斗鱼";
++    case Constant.kDouyin:
++      return "抖音";
++    case Constant.kKuaishou:
++      return "快手";
++    case Constant.kHuya:
++      return "虎牙";
++  }
++  return site.isEmpty ? "未知站点" : site;
++}
++
++int _toInt(dynamic v) {
++  if (v == null) return 0;
++  if (v is num) return v.toInt();
++  return int.tryParse(v.toString()) ??
++      (double.tryParse(v.toString())?.toInt() ?? 0);
++}
++
++String _normKey(String key) {
++  final buffer = StringBuffer();
++  for (final rune in key.trim().toLowerCase().runes) {
++    final ch = String.fromCharCode(rune);
++    if (RegExp(r'[a-z0-9\u4e00-\u9fff]').hasMatch(ch)) {
++      buffer.write(ch);
++    }
++  }
++  return buffer.toString();
++}
++
++Map<String, dynamic> _normMapKeys(Map raw) {
++  final out = <String, dynamic>{};
++  raw.forEach((key, value) {
++    final nk = _normKey(key.toString());
++    if (nk.isNotEmpty && !out.containsKey(nk)) {
++      out[nk] = value;
++    }
++  });
++  return out;
++}
++
++String? _pickText(Map<String, dynamic> n, List<String> keys) {
++  for (final key in keys) {
++    final v = n[key];
++    if (v == null) continue;
++    if (v is String) {
++      final t = v.trim();
++      if (t.isNotEmpty) return t;
++    } else if (v is num || v is bool) {
++      return v.toString();
++    }
++  }
++  return null;
++}
++
++dynamic _pickAny(Map<String, dynamic> n, List<String> keys) {
++  for (final key in keys) {
++    final v = n[key];
++    if (v != null) return v;
++  }
++  return null;
++}
++
++bool _toBool(dynamic v) {
++  if (v == null) return false;
++  if (v is bool) return v;
++  if (v is num) return v != 0;
++  final s = v.toString().trim().toLowerCase();
++  return s == "true" ||
++      s == "1" ||
++      s == "yes" ||
++      s == "y" ||
++      s == "special" ||
++      s == "是";
++}
++
++int _epochToMs(num value) {
++  final i = value.toInt();
++  if (i > 0 && i < 100000000000) return i * 1000;
++  return i;
++}
++
++String _dateTimeString(dynamic v) {
++  if (v == null) return "";
++  if (v is DateTime) return v.toIso8601String();
++  if (v is num) {
++    return DateTime.fromMillisecondsSinceEpoch(_epochToMs(v)).toIso8601String();
++  }
++  final s = v.toString().trim();
++  if (s.isEmpty) return "";
++  final n = num.tryParse(s);
++  if (n != null) {
++    return DateTime.fromMillisecondsSinceEpoch(_epochToMs(n)).toIso8601String();
++  }
++  final dt = DateTime.tryParse(s);
++  if (dt != null) return dt.toIso8601String();
++  return s;
++}
++
++String _normalizeSiteId(String raw) {
++  final value = raw.trim();
++  if (value.isEmpty) return "";
++  final nk = _normKey(value);
++  if (nk.contains("bilibili") ||
++      nk == "bili" ||
++      nk.contains("b站") ||
++      value.contains("哔哩")) {
++    return Constant.kBiliBili;
++  }
++  if (nk.contains("douyu") || value.contains("斗鱼")) {
++    return Constant.kDouyu;
++  }
++  if (nk.contains("douyin") || value.contains("抖音")) {
++    return Constant.kDouyin;
++  }
++  if (nk.contains("kuaishou") ||
++      nk.contains("kwai") ||
++      value.contains("快手")) {
++    return Constant.kKuaishou;
++  }
++  if (nk.contains("huya") || value.contains("虎牙")) {
++    return Constant.kHuya;
++  }
++  return nk;
++}
++
++dynamic _tryDecodeJson(String text) {
++  final t = text.trim();
++  if (t.isEmpty) return null;
++  final first = t[0];
++  if (first != "{" && first != "[" && first != '"') return null;
++  try {
++    return jsonDecode(t);
++  } catch (_) {
++    return null;
++  }
++}
++
++/// 部分分支把 JSON 数组/对象又包了一层字符串
++dynamic _unwrapStrings(dynamic value) {
++  var cur = value;
++  for (var i = 0; i < 4; i++) {
++    if (cur is String) {
++      final decoded = _tryDecodeJson(cur);
++      if (decoded == null) return cur;
++      cur = decoded;
++      continue;
++    }
++    return cur;
++  }
++  return cur;
++}
++
++Map<String, dynamic>? _asMap(dynamic value) {
++  var cur = _unwrapStrings(value);
++  for (var i = 0; i < 4; i++) {
++    if (cur is! Map) return null;
++    final map = Map<String, dynamic>.from(cur);
++    final norm = _normMapKeys(map);
++    if (_hasSectionKey(map) || _looksLikeSettingsMap(map)) {
++      return map;
++    }
++    dynamic inner;
++    for (final key in const [
++      "data",
++      "payload",
++      "content",
++      "backup",
++      "profile",
++      "result",
++      "value",
++    ]) {
++      if (norm.containsKey(key)) {
++        inner = norm[key];
++        break;
++      }
++    }
++    if (inner == null) return map;
++    cur = inner;
++  }
++  return cur is Map ? Map<String, dynamic>.from(cur) : null;
++}
++
++List<dynamic>? _extractList(dynamic value, {Set<String>? containers}) {
++  var cur = _unwrapStrings(value);
++  final keys = containers ?? _defaultListContainers;
++  for (var i = 0; i < 4; i++) {
++    if (cur is List) return cur;
++    if (cur is! Map) return null;
++    final norm = _normMapKeys(cur);
++    dynamic inner;
++    for (final key in keys) {
++      if (norm.containsKey(key)) {
++        inner = norm[key];
++        break;
++      }
++    }
++    if (inner == null) {
++      if (cur.isNotEmpty && cur.values.every((e) => e is Map)) {
++        return cur.values.toList();
++      }
++      return null;
++    }
++    cur = _unwrapStrings(inner);
++  }
++  return cur is List ? cur : null;
++}
++
++Map<String, dynamic> _normalizeSettingsMap(
++  Map raw,
++  Map<String, dynamic> legacyCookies,
++) {
++  final out = <String, dynamic>{};
++  raw.forEach((rawKey, value) {
++    final key = rawKey.toString();
++    final nk = _normKey(key);
++    final cookieKey = _canonicalCookieKey(nk);
++    if (cookieKey != null) {
++      legacyCookies[cookieKey] = value;
++      return;
++    }
++    if (_excludedSettingKeys.contains(key) ||
++        _excludedSettingKeys.any((e) => _normKey(e) == nk)) {
++      return;
++    }
++    if (nk.startsWith("webdav")) return;
++    var canonical = _knownSettingKeyByNorm[nk];
++    if (canonical == null) {
++      // 未知键保留原名（不丢分支持有字段），只做 JSON 安全转换
++      canonical = key;
++    }
++    out[canonical] = _toJsonSafe(value);
++  });
++  return out;
++}
++
++dynamic _toJsonSafe(dynamic value) {
++  if (value == null || value is String || value is num || value is bool) {
++    return value;
++  }
++  if (value is DateTime) return value.toIso8601String();
++  if (value is Iterable) return value.map(_toJsonSafe).toList();
++  if (value is Map) {
++    return {
++      for (final entry in value.entries)
++        entry.key.toString(): _toJsonSafe(entry.value),
++    };
++  }
++  return value.toString();
++}
++
++Map<String, dynamic> _normalizeFollowUser(Map raw) {
++  final n = _normMapKeys(raw);
++  String id = _pickText(n, ["id", "followid", "followkey", "key"]) ?? "";
++  String roomId =
++      _pickText(n, ["roomid", "room", "roomno", "roomcode", "rid", "roomidstr"]) ??
++          "";
++  String siteId = _normalizeSiteId(
++    _pickText(n, ["siteid", "site", "platform", "app", "source", "sitekey"]) ??
++        "",
++  );
++  if (siteId.isEmpty || roomId.isEmpty) {
++    if (id.contains("_")) {
++      final idx = id.indexOf("_");
++      if (idx > 0 && idx < id.length - 1) {
++        if (siteId.isEmpty) {
++          siteId = _normalizeSiteId(id.substring(0, idx));
++        }
++        if (roomId.isEmpty) {
++          roomId = id.substring(idx + 1);
++        }
++      }
++    }
++  }
++  if (id.isEmpty && siteId.isNotEmpty && roomId.isNotEmpty) {
++    id = "${siteId}_$roomId";
++  }
++  final tagRaw =
++      _pickAny(n, ["tag", "group", "category", "tagname", "defaulttag"]);
++  String tag = "全部";
++  if (tagRaw is String && tagRaw.trim().isNotEmpty) {
++    tag = tagRaw.trim();
++  } else if (tagRaw is num) {
++    tag = tagRaw.toString();
++  }
++  final rawTags = _pickAny(n, ["tagnames", "tags", "taglist"]);
++  final out = <String, dynamic>{
++    "id": id,
++    "roomId": roomId,
++    "siteId": siteId,
++    "userName": _pickText(n, [
++          "username",
++          "uname",
++          "name",
++          "anchorname",
++          "nickname",
++          "nick",
++          "streamername",
++          "author",
++          "anchor",
++          "主播",
++          "主播名",
++        ]) ??
++        "",
++    "face": _pickText(n, [
++          "face",
++          "avatar",
++          "avatarurl",
++          "userface",
++          "useravatar",
++          "headimg",
++          "headurl",
++          "头像",
++        ]) ??
++        "",
++    "addTime": _dateTimeString(_pickAny(n, [
++      "addtime",
++      "createtime",
++      "createdat",
++      "subscribetime",
++      "followtime",
++      "timestamp",
++      "addts",
++    ])),
++    "isSpecialFollow": _toBool(_pickAny(n, [
++      "isspecialfollow",
++      "specialfollow",
++      "isspecial",
++      "special",
++      "istop",
++      "top",
++      "pinned",
++    ])),
++    "roomTitle": _pickText(n, [
++          "roomtitle",
++          "livetitle",
++          "title",
++          "roomname",
++          "roomtitletext",
++        ]) ??
++        "",
++    "roomCover": _pickText(n, [
++          "roomcover",
++          "cover",
++          "coverurl",
++          "roomcoverurl",
++          "livecover",
++        ]) ??
++        "",
++    "previewUpdatedAt": _dateTimeString(
++      _pickAny(n, ["previewupdatedat", "previewtime", "previewupdatetime"]),
++    ),
++    "tag": tag,
++  };
++  if (rawTags is List) {
++    out["tagNames"] = rawTags.map(_toJsonSafe).toList();
++  } else if (tagRaw is List) {
++    out["tagNames"] = tagRaw.map(_toJsonSafe).toList();
++  }
++  return out;
++}
++
++Map<String, dynamic> _normalizeHistory(Map raw) {
++  final n = _normMapKeys(raw);
++  String id = _pickText(n, ["id", "historyid", "key"]) ?? "";
++  String roomId =
++      _pickText(n, ["roomid", "room", "roomno", "roomcode", "rid"]) ?? "";
++  String siteId = _normalizeSiteId(
++    _pickText(n, ["siteid", "site", "platform", "app", "source"]) ?? "",
++  );
++  if ((siteId.isEmpty || roomId.isEmpty) && id.contains("_")) {
++    final idx = id.indexOf("_");
++    if (idx > 0 && idx < id.length - 1) {
++      if (siteId.isEmpty) siteId = _normalizeSiteId(id.substring(0, idx));
++      if (roomId.isEmpty) roomId = id.substring(idx + 1);
++    }
++  }
++  if (id.isEmpty && siteId.isNotEmpty && roomId.isNotEmpty) {
++    id = "${siteId}_$roomId";
++  }
++  return {
++    "id": id,
++    "roomId": roomId,
++    "siteId": siteId,
++    "userName": _pickText(n, [
++          "username",
++          "uname",
++          "name",
++          "anchorname",
++          "nickname",
++          "nick",
++          "streamername",
++          "author",
++          "主播",
++        ]) ??
++        "",
++    "face": _pickText(n, [
++          "face",
++          "avatar",
++          "avatarurl",
++          "userface",
++          "useravatar",
++          "headimg",
++          "headurl",
++        ]) ??
++        "",
++    "updateTime": _dateTimeString(_pickAny(n, [
++      "updatetime",
++      "watchtime",
++      "lastwatchtime",
++      "viewtime",
++      "updatedat",
++      "time",
++      "timestamp",
++      "date",
++      "createdat",
++    ])),
++  };
++}
++
++Map<String, dynamic> _normalizeFollowTag(Map raw) {
++  final n = _normMapKeys(raw);
++  final tag = _pickText(n, ["tag", "tagname", "name", "title", "label"]) ?? "";
++  var id = _pickText(n, ["id", "tagid", "key"]) ?? "";
++  if (id.isEmpty && tag.isNotEmpty) {
++    id = "tag_${_normKey(tag)}";
++  }
++  final rawIds = _pickAny(n, [
++    "userid",
++    "userids",
++    "users",
++    "members",
++    "followids",
++    "followuserids",
++    "follows",
++  ]);
++  final userIds = <String>[];
++  if (rawIds is List) {
++    for (final e in rawIds) {
++      if (e == null) continue;
++      if (e is Map) {
++        final idValue = e["id"] ?? e["followId"] ?? e["userId"] ?? e["uid"];
++        if (idValue != null && idValue.toString().trim().isNotEmpty) {
++          userIds.add(idValue.toString().trim());
++        }
++      } else if (e.toString().trim().isNotEmpty) {
++        userIds.add(e.toString().trim());
++      }
++    }
++  } else if (rawIds is String) {
++    final decoded = _tryDecodeJson(rawIds);
++    if (decoded is List) {
++      for (final e in decoded) {
++        if (e != null && e.toString().trim().isNotEmpty) {
++          userIds.add(e.toString().trim());
++        }
++      }
++    } else {
++      userIds.addAll(
++        rawIds
++            .split(RegExp(r"[,;，；\s]+"))
++            .map((e) => e.trim())
++            .where((e) => e.isNotEmpty),
++      );
++    }
++  }
++  return {
++    "id": id,
++    "tag": tag,
++    "userId": userIds,
++  };
++}
++
++Map<String, dynamic> _normalizeIptvFavorite(Map raw) {
++  final n = _normMapKeys(raw);
++  final playlistId =
++      _pickText(n, ["playlistid", "sourceid", "playlistidstr"]) ??
++          "";
++  final url = _pickText(n, ["url", "streamurl", "link", "playurl"]) ?? "";
++  var id = _pickText(n, ["id", "favoriteid", "key"]) ?? "";
++  if (id.isEmpty) id = "${playlistId}_$url";
++  return {
++    "id": id,
++    "playlistId": playlistId,
++    "channelId": _pickText(n, ["channelid", "tvgid", "channelkey"]) ?? "",
++    "name": _pickText(n, ["name", "title", "channelname"]) ?? "",
++    "logo": _pickText(n, ["logo", "icon", "logourl"]) ?? "",
++    "group": _pickText(n, ["group", "groupname", "grouptitle", "category"]) ?? "",
++    "url": url,
++    "sourceName": _pickText(n, ["sourcename", "source", "sourcetitle"]) ?? "",
++  };
++}
++
++String? _canonicalCookieKey(String nk) {
++  final alias = _cookieExtraAliases[nk];
++  if (alias != null) return alias;
++  final known = _knownSettingKeyByNorm[nk];
++  if (known != null && _accountCookieKeys.contains(known)) {
++    return known;
++  }
++  return null;
++}
++
++List<String> _flattenShield(dynamic raw) {
++  final out = <String>[];
++  final seen = <String>{};
++
++  void walk(dynamic value, int depth) {
++    if (value == null || depth > 6) return;
++    if (value is String) {
++      final s = value.trim();
++      if (s.isEmpty) return;
++      if (s.startsWith("[") || s.startsWith("{")) {
++        final decoded = _tryDecodeJson(s);
++        if (decoded != null) {
++          walk(decoded, depth + 1);
++          return;
++        }
++      }
++      if (seen.add(s)) out.add(s);
++      return;
++    }
++    if (value is num || value is bool) {
++      final s = value.toString();
++      if (seen.add(s)) out.add(s);
++      return;
++    }
++    if (value is List) {
++      for (final item in value) {
++        walk(item, depth + 1);
++      }
++      return;
++    }
++    if (value is Map) {
++      final n = _normMapKeys(value);
++      var walkedContainer = false;
++      for (final key in const [
++        "raw",
++        "keywords",
++        "words",
++        "wordlist",
++        "list",
++        "items",
++        "data",
++        "values",
++        "blockedwords",
++        "shieldwords",
++        "filters",
++        "content",
++      ]) {
++        if (n.containsKey(key)) {
++          walk(n[key], depth + 1);
++          walkedContainer = true;
++        }
++      }
++      if (walkedContainer) return;
++      final direct = _pickAny(n, [
++        "word",
++        "text",
++        "value",
++        "keyword",
++        "content",
++        "key",
++        "name",
++      ]);
++      if (direct != null && direct is! Map && direct is! List) {
++        walk(direct, depth + 1);
++        return;
++      }
++      for (final v in value.values) {
++        if (v is String || v is num) walk(v, depth + 1);
++      }
++    }
++  }
++
++  walk(raw, 0);
++  return out;
++}
++
++class _ParsedBackup {
++  Map<String, dynamic>? settings;
++  List<dynamic>? followUsers;
++  List<dynamic>? followTags;
++  List<dynamic>? histories;
++  List<String>? shields;
++  List<dynamic>? iptvFavorites;
++  List<Map<String, dynamic>>? accounts;
++  final List<String> notes = [];
++}
++
++const Set<String> _defaultListContainers = {
++  "data",
++  "items",
++  "list",
++  "records",
++  "values",
++  "value",
++  "content",
++  "payload",
++  "rows",
++};
++
++const Set<String> _wrapperKeys = {
++  "data",
++  "payload",
++  "backup",
++  "profile",
++  "content",
++  "result",
++  "body",
++};
++
++const Map<String, String> _sectionAliases = {
++  // 设置
++  "settings": "settings",
++  "setting": "settings",
++  "config": "settings",
++  "configuration": "settings",
++  "preferences": "settings",
++  "preference": "settings",
++  "appsettings": "settings",
++  "localsettings": "settings",
++  "localstorage": "settings",
++  "设置": "settings",
++  "设置项": "settings",
++  // 关注
++  "followusers": "follows",
++  "followuser": "follows",
++  "follows": "follows",
++  "follow": "follows",
++  "favorites": "follows",
++  "favorite": "follows",
++  "favourites": "follows",
++  "favoritelist": "follows",
++  "followlist": "follows",
++  "followroomlist": "follows",
++  "followrooms": "follows",
++  "subscribes": "follows",
++  "subscribelist": "follows",
++  "subscriptions": "follows",
++  "subscription": "follows",
++  "关注": "follows",
++  "关注列表": "follows",
++  // 关注标签
++  "followusertags": "followTags",
++  "followusertag": "followTags",
++  "followtags": "followTags",
++  "followtag": "followTags",
++  "usertags": "followTags",
++  "taglist": "followTags",
++  "tags": "followTags",
++  "关注标签": "followTags",
++  "标签": "followTags",
++  // 历史
++  "histories": "histories",
++  "history": "histories",
++  "watchhistory": "histories",
++  "historylist": "histories",
++  "playhistory": "histories",
++  "records": "histories",
++  "观看历史": "histories",
++  "历史": "histories",
++  "历史记录": "histories",
++  // 屏蔽词
++  "danmushield": "shields",
++  "danmakushield": "shields",
++  "danmublock": "shields",
++  "shield": "shields",
++  "shields": "shields",
++  "shieldwords": "shields",
++  "shieldword": "shields",
++  "blockedwords": "shields",
++  "blockedword": "shields",
++  "blockwords": "shields",
++  "blockword": "shields",
++  "filterwords": "shields",
++  "filterword": "shields",
++  "keywords": "shields",
++  "屏蔽词": "shields",
++  "弹幕屏蔽词": "shields",
++  "弹幕屏蔽": "shields",
++  // 账号
++  "accounts": "accounts",
++  "account": "accounts",
++  "cookies": "accounts",
++  "cookie": "accounts",
++  "auth": "accounts",
++  "useraccounts": "accounts",
++  "accountlist": "accounts",
++  "logins": "accounts",
++  "账号": "accounts",
++  "账户": "accounts",
++  "已登录账号": "accounts",
++  // IPTV 收藏
++  "iptvfavorites": "iptvFavorites",
++  "iptvfavorite": "iptvFavorites",
++  "iptvfavs": "iptvFavorites",
++  "iptvfav": "iptvFavorites",
++  "iptv收藏": "iptvFavorites",
++};
++
++const Map<String, String> _cookieExtraAliases = {
++  "bilicookie": "BilibiliCookie",
++  "bilibilicookievalue": "BilibiliCookie",
++  "b站cookie": "BilibiliCookie",
++  "哔哩哔哩cookie": "BilibiliCookie",
++  "kuaishoucookieval": "KuaishouCookie",
++  "kwaicookie": "KuaishouCookie",
++  "kscookie": "KuaishouCookie",
++  "kwaikww": "KuaishouKww",
++  "kskww": "KuaishouKww",
++  "douyultp": "DouyuLtp0",
++  "douyupassportdid": "DouyuPassportDid",
++  "dydid": "DouyuPassportDid",
++};
++
++bool _hasSectionKey(Map raw) {
++  for (final key in raw.keys) {
++    final nk = _normKey(key.toString());
++    if (_sectionAliases.containsKey(nk)) return true;
++    if (_canonicalCookieKey(nk) != null) return true;
++  }
++  return false;
++}
++
++bool _looksLikeSettingsMap(Map raw) {
++  if (raw.isEmpty) return false;
++  for (final key in raw.keys) {
++    final nk = _normKey(key.toString());
++    if (_knownSettingKeyByNorm.containsKey(nk)) return true;
++    if (_cookieExtraAliases.containsKey(nk)) return true;
++    if (nk.startsWith("webdav")) return true;
++  }
++  return false;
++}
++
++_ParsedBackup _parseBackup(String rawText) {
++  final cleaned = _cleanJsonText(rawText);
++  dynamic decoded;
++  try {
++    decoded = jsonDecode(cleaned);
++  } catch (_) {
++    throw const FormatException("文件不是有效的 JSON 文本");
++  }
++  if (decoded is List) {
++    decoded = {"data": decoded};
++  }
++  if (decoded is! Map) {
++    throw const FormatException("不是 Simple Live 备份文件（顶层不是对象）");
++  }
++  var root = Map<String, dynamic>.from(decoded);
++
++  // 剥掉 {"code":0,"data":{...}} 之类的信封
++  for (var depth = 0; depth < 4; depth++) {
++    if (_hasSectionKey(root)) break;
++    MapEntry<String, dynamic>? wrapper;
++    for (final entry in root.entries) {
++      final nk = _normKey(entry.key);
++      if (_wrapperKeys.contains(nk) &&
++          (entry.value is Map || entry.value is List || entry.value is String)) {
++        wrapper = MapEntry(nk, entry.value);
++        break;
++      }
++    }
++    if (wrapper == null) break;
++    final unwrapped = _unwrapStrings(wrapper.value);
++    if (unwrapped is Map) {
++      root = Map<String, dynamic>.from(unwrapped);
++      continue;
++    }
++    if (unwrapped is List) {
++      root = {"data": unwrapped};
++      break;
++    }
++    break;
++  }
++
++  final parsed = _ParsedBackup();
++  final candidates = <String, dynamic>{};
++  final sourceKeys = <String, String>{};
++  final legacyCookies = <String, dynamic>{};
++
++  root.forEach((rawKey, value) {
++    final nk = _normKey(rawKey);
++    final cookieKey = _canonicalCookieKey(nk);
++    if (cookieKey != null) {
++      legacyCookies[cookieKey] = value;
++      return;
++    }
++    final section = _sectionAliases[nk];
++    if (section != null && !candidates.containsKey(section)) {
++      candidates[section] = value;
++      sourceKeys[section] = rawKey.toString();
++    }
++  });
++
++  // 整个文件就是 data: [...] 的旧版数据文件
++  if (candidates.isEmpty) {
++    dynamic dataValue;
++    for (final entry in root.entries) {
++      final nk = _normKey(entry.key);
++      if (const ["data", "items", "list", "records", "values", "content"]
++          .contains(nk)) {
++        dataValue = entry.value;
++        break;
++      }
++    }
++    final list = _unwrapStrings(dataValue);
++    if (list is List && list.isNotEmpty) {
++      final inferred = _inferListCategory(list);
++      if (inferred != null) {
++        candidates[inferred] = list;
++        sourceKeys[inferred] = "data";
++      }
++    }
++  }
++
++  if (candidates.isEmpty) {
++    throw const FormatException(
++      "无法识别备份内容：没有找到关注、历史、屏蔽词、账号或设置等已知项目",
++    );
++  }
++
++  void noteAlias(String section, String label) {
++    final source = sourceKeys[section];
++    if (source == null) return;
++    if (_normKey(source) != _normKey(label) &&
++        _sectionAliases[_normKey(source)] == section) {
++      final sourceNk = _normKey(source);
++      final canonicalCandidates = _canonicalSourceNames[section] ?? const [];
++      if (!canonicalCandidates.contains(sourceNk)) {
++        parsed.notes.add("已将「$source」识别为「$label」");
++      }
++    }
++  }
++
++  if (candidates.containsKey("settings")) {
++    final raw = candidates["settings"];
++    final map = _asMap(raw);
++    if (map != null) {
++      parsed.settings = _normalizeSettingsMap(map, legacyCookies);
++      noteAlias("settings", "设置项");
++    } else {
++      parsed.notes.add("设置项格式无法识别，已忽略");
++    }
++  }
++
++  if (candidates.containsKey("follows")) {
++    final rawList = _extractList(
++      candidates["follows"],
++      containers: {
++        ..._defaultListContainers,
++        "followusers",
++        "follows",
++        "favorites",
++        "followlist",
++      },
++    );
++    if (rawList != null) {
++      parsed.followUsers = rawList
++          .map((e) => e is Map ? _normalizeFollowUser(e) : e)
++          .toList();
++      noteAlias("follows", "关注列表");
++    }
++  }
++
++  if (candidates.containsKey("followTags")) {
++    final rawList = _extractList(
++      candidates["followTags"],
++      containers: {
++        ..._defaultListContainers,
++        "followusertags",
++        "followtags",
++        "tags",
++      },
++    );
++    if (rawList != null) {
++      parsed.followTags = rawList
++          .map((e) => e is Map ? _normalizeFollowTag(e) : e)
++          .toList();
++      noteAlias("followTags", "关注标签");
++    }
++  }
++
++  if (candidates.containsKey("histories")) {
++    final rawList = _extractList(
++      candidates["histories"],
++      containers: {
++        ..._defaultListContainers,
++        "histories",
++        "history",
++        "historylist",
++      },
++    );
++    if (rawList != null) {
++      parsed.histories = rawList
++          .map((e) => e is Map ? _normalizeHistory(e) : e)
++          .toList();
++      noteAlias("histories", "观看历史");
++    }
++  }
++
++  if (candidates.containsKey("shields")) {
++    final raw = candidates["shields"];
++    if (raw != null) {
++      parsed.shields = _flattenShield(raw);
++      noteAlias("shields", "弹幕屏蔽词");
++    }
++  }
++
++  if (candidates.containsKey("iptvFavorites")) {
++    final rawList = _extractList(
++      candidates["iptvFavorites"],
++      containers: {
++        ..._defaultListContainers,
++        "iptvfavorites",
++        "iptvfavoriteslist",
++      },
++    );
++    if (rawList != null) {
++      parsed.iptvFavorites = rawList
++          .map((e) => e is Map ? _normalizeIptvFavorite(e) : e)
++          .toList();
++    }
++  }
++
++  if (candidates.containsKey("accounts")) {
++    parsed.accounts = _normalizeAccounts(
++      candidates["accounts"],
++      parsed.notes,
++      legacyCookies,
++    );
++  } else if (legacyCookies.isNotEmpty) {
++    parsed.accounts = _normalizeAccounts(null, parsed.notes, legacyCookies);
++  }
++
++  return parsed;
++}
++
++const Map<String, List<String>> _canonicalSourceNames = {
++  "settings": ["settings", "设置", "设置项"],
++  "follows": ["followusers", "关注", "关注列表"],
++  "followTags": ["followusertags", "关注标签"],
++  "histories": ["histories", "观看历史"],
++  "shields": ["danmushield", "屏蔽词", "弹幕屏蔽词"],
++  "accounts": ["accounts", "账号", "账户", "已登录账号"],
++  "iptvFavorites": ["iptvfavorites", "iptv收藏"],
++};
++
++String? _inferListCategory(List list) {
++  for (final item in list.take(30)) {
++    if (item is String) return "shields";
++    if (item is! Map) continue;
++    final n = _normMapKeys(item);
++    final keys = n.keys.toSet();
++    const tagMemberKeys = {
++      "userid",
++      "userids",
++      "users",
++      "members",
++      "followids",
++      "followuserids",
++    };
++    const tagNameKeys = {"tag", "tagname", "name", "title"};
++    if (keys.any(tagMemberKeys.contains) &&
++        keys.any(tagNameKeys.contains)) {
++      return "followTags";
++    }
++    const iptvKeys = {
++      "playlistid",
++      "channelid",
++      "tvgid",
++      "streamurl",
++    };
++    if (keys.any(iptvKeys.contains) ||
++        (keys.contains("url") && keys.contains("name") && !keys.contains("roomid"))) {
++      return "iptvFavorites";
++    }
++    const historyTimeKeys = {
++      "updatetime",
++      "watchtime",
++      "lastwatchtime",
++      "viewtime",
++    };
++    if (keys.any(historyTimeKeys.contains)) return "histories";
++    const followKeys = {
++      "roomid",
++      "room",
++      "roomno",
++      "siteid",
++      "site",
++      "username",
++      "uname",
++      "anchorname",
++    };
++    if (keys.any(followKeys.contains)) return "follows";
++    if (keys.contains("cookie") || keys.contains("cookies")) return "accounts";
++  }
++  return null;
++}
++
++List<Map<String, dynamic>>? _normalizeAccounts(
++  dynamic raw,
++  List<String> notes,
++  Map<String, dynamic> legacyCookies,
++) {
++  var cur = _unwrapStrings(raw);
++  for (var depth = 0; depth < 3 && cur is Map; depth++) {
++    final norm = _normMapKeys(cur);
++    dynamic inner;
++    for (final key in const ["data", "payload", "content", "result"]) {
++      if (norm.containsKey(key)) {
++        inner = norm[key];
++        break;
++      }
++    }
++    if (inner == null) break;
++    cur = _unwrapStrings(inner);
++  }
++
++  final items = <Map<String, dynamic>>[];
++
++  void addItem(dynamic value, {String? hintSite}) {
++    if (value is Map) {
++      final item = _normalizeAccountItem(value, hintSite: hintSite);
++      if (item != null) items.add(item);
++      return;
++    }
++    if (value is String && hintSite != null && hintSite.isNotEmpty) {
++      items.add({
++        "siteId": hintSite,
++        "cookie": value,
++        "hasCookie": true,
++        "cookieExpiresAt": 0,
++      });
++      return;
++    }
++    if (value is List) {
++      for (final e in value) {
++        addItem(e, hintSite: hintSite);
++      }
++    }
++  }
++
++  void addSiteKeyed(Map<dynamic, dynamic> map) {
++    map.forEach((rawSite, value) {
++      final site = _normalizeSiteId(rawSite.toString());
++      if (_isKnownSite(site)) {
++        addItem(value, hintSite: site);
++      } else {
++        notes.add("忽略未知账号项「$rawSite」");
++      }
++    });
++  }
++
++  if (cur is List) {
++    for (final e in cur) {
++      addItem(e);
++    }
++  } else if (cur is Map) {
++    final norm = _normMapKeys(cur);
++    dynamic listValue;
++    for (final key in const ["items", "list", "accounts", "cookies"]) {
++      final v = norm[key];
++      if (v is List) {
++        listValue = v;
++        break;
++      }
++    }
++    if (listValue is List) {
++      for (final e in listValue) {
++        addItem(e);
++      }
++    } else if (norm.containsKey("cookie") ||
++        norm.containsKey("cookies") ||
++        norm.containsKey("cookievalue") ||
++        norm.containsKey("token")) {
++      addItem(cur);
++    } else if (norm.containsKey("siteid") || norm.containsKey("site")) {
++      addItem(cur);
++    } else {
++      addSiteKeyed(cur);
++    }
++  }
++
++  // 旧版 settings 里的 Cookie（以及顶层直接给出的 Cookie 字段）兜底合并
++  if (legacyCookies.isNotEmpty) {
++    final existingSites =
++        items.map((e) => (e["siteId"] ?? "").toString()).toSet();
++    void addLegacy(String site, Map<String, dynamic> fields) {
++      if (existingSites.contains(site)) return;
++      fields["siteId"] = site;
++      fields["hasCookie"] = true;
++      items.add(fields);
++      existingSites.add(site);
++    }
++
++    String cookieText(dynamic v) {
++      if (v == null) return "";
++      if (v is List) return v.map((e) => e.toString()).join("; ");
++      return v.toString();
++    }
++
++    if (legacyCookies.containsKey("BilibiliCookie")) {
++      addLegacy(Constant.kBiliBili, {
++        "cookie": cookieText(legacyCookies["BilibiliCookie"]),
++        "cookieExpiresAt": 0,
++      });
++    }
++    if (legacyCookies.containsKey("DouyuCookie")) {
++      addLegacy(Constant.kDouyu, {
++        "cookie": cookieText(legacyCookies["DouyuCookie"]),
++        "ltp0": legacyCookies["DouyuLtp0"]?.toString() ?? "",
++        "dyDid": legacyCookies["DouyuPassportDid"]?.toString() ?? "",
++        "cookieExpiresAt": 0,
++      });
++    }
++    if (legacyCookies.containsKey("DouyinCookie")) {
++      addLegacy(Constant.kDouyin, {
++        "cookie": cookieText(legacyCookies["DouyinCookie"]),
++        "cookieExpiresAt": 0,
++      });
++    }
++    if (legacyCookies.containsKey("KuaishouCookie")) {
++      addLegacy(Constant.kKuaishou, {
++        "cookie": cookieText(legacyCookies["KuaishouCookie"]),
++        "kww": legacyCookies["KuaishouKww"]?.toString() ?? "",
++        "cookieExpiresAt": _expiresToMs(legacyCookies["KuaishouCookieExpiresAt"]),
++      });
++    }
++    if (legacyCookies.containsKey("HuyaCookie")) {
++      addLegacy(Constant.kHuya, {
++        "cookie": cookieText(legacyCookies["HuyaCookie"]),
++        "cookieExpiresAt": _expiresToMs(legacyCookies["HuyaCookieExpiresAt"]),
++      });
++    }
++  }
++
++  return items;
++}
++
++Map<String, dynamic>? _normalizeAccountItem(
++  Map raw, {
++  String? hintSite,
++}) {
++  final n = _normMapKeys(raw);
++  String site = hintSite ?? "";
++  if (site.isEmpty) {
++    site = _normalizeSiteId(
++      _pickText(n, ["siteid", "site", "platform", "app", "source", "type"]) ??
++          "",
++    );
++  }
++  if (site.isEmpty) site = "";
++  final rawCookie =
++      _pickAny(n, ["cookie", "cookies", "cookievalue", "auth", "token"]);
++  String? cookie;
++  var hasCookie = false;
++  if (rawCookie != null) {
++    hasCookie = true;
++    if (rawCookie is List) {
++      cookie = rawCookie.map((e) => e.toString()).join("; ");
++    } else if (rawCookie is Map) {
++      hasCookie = false;
++    } else {
++      cookie = rawCookie.toString();
++    }
++  }
++  final expiresRaw = _pickAny(n, [
++    "cookieexpiresat",
++    "expiresat",
++    "expireat",
++    "expires",
++    "expiration",
++    "expiretime",
++  ]);
++  return {
++    "siteId": site,
++    "cookie": cookie,
++    "hasCookie": hasCookie,
++    "kww": _pickText(n, ["kww", "kuaishoukww", "kwaikww", "kskww"]) ?? "",
++    "cookieExpiresAt": _expiresToMs(expiresRaw),
++    "ltp0": _pickText(n, ["ltp0", "douyultp0"]) ?? "",
++    "dyDid": _pickText(n, ["dydid", "passportdid", "douyupassportdid"]) ?? "",
++  };
++}
++
++int _expiresToMs(dynamic v) {
++  if (v == null) return 0;
++  if (v is num) {
++    final i = v.toInt();
++    if (i > 0 && i < 100000000000) return i * 1000;
++    return i;
++  }
++  final s = v.toString().trim();
++  if (s.isEmpty) return 0;
++  final n = num.tryParse(s);
++  if (n != null) {
++    final i = n.toInt();
++    if (i > 0 && i < 100000000000) return i * 1000;
++    return i;
++  }
++  final dt = DateTime.tryParse(s);
++  return dt?.millisecondsSinceEpoch ?? 0;
++}
++
++bool _isKnownSite(String site) {
++  return site == Constant.kBiliBili ||
++      site == Constant.kDouyu ||
++      site == Constant.kDouyin ||
++      site == Constant.kKuaishou ||
++      site == Constant.kHuya;
++}
++
++String _cleanJsonText(String raw) {
++  var text = raw;
++  if (text.startsWith("\uFEFF")) {
++    text = text.substring(1);
++  }
++  text = text.trim();
++  if (text.isEmpty) {
++    throw const FormatException("备份文件内容为空");
++  }
++  try {
++    jsonDecode(text);
++    return text;
++  } catch (_) {
++    // 容忍文件开头/结尾带说明文字，截取第一个 { 到最后一个 }
++    final start = text.indexOf("{");
++    final end = text.lastIndexOf("}");
++    if (start >= 0 && end > start) {
++      final slice = text.substring(start, end + 1);
++      try {
++        jsonDecode(slice);
++        return slice;
++      } catch (_) {}
++    }
++    return text;
++  }
++}
++
++final Map<String, String> _knownSettingKeyByNorm = {
++  for (final key in _knownSettingKeys) _normKey(key): key,
++};
++
++const List<String> _knownSettingKeys = [
++  "FirstRun",
++  "ScaleMode",
++  "SiteSort",
++  "HomeSort",
++  "IptvDefaultInited",
++  "IptvSourceEnabled",
++  "IptvCustomSources",
++  "IptvDeletedSources",
++  "IptvPresetVersion",
++  "IptvAggregatedCache",
++  "IptvPreferredLineSource",
++  "IptvRefreshScope",
++  "IptvSourceHealth",
++  "IptvLineKnownStatus",
++  "IptvAutoRefreshOnEnter",
++  "MultiRoomGap",
++  "ThemeMode",
++  "DebugMode",
++  "DanmuSize",
++  "DanmuSpeed",
++  "DanmuArea",
++  "DanmuOpacity",
++  "DanmuStrokeWidth",
++  "DanmuHideScroll",
++  "DanmuHideBottom",
++  "DanmuHideTop",
++  "DanmuTopMargin",
++  "DanmuBottomMargin",
++  "DanmuEnable",
++  "DanmuRenderEmoji",
++  "LiveEventFlowEnable",
++  "LiveEventFlowLimit",
++  "LiveEventFlowOverlayEnable",
++  "LiveEventFlowWindowSeconds",
++  "LiveEventFlowDisplaySeconds",
++  "LiveEventFlowMinCount",
++  "DanmuDedupeEnable",
++  "DanmuDedupeMode",
++  "DanmuDedupeWindow",
++  "DanmuDedupeStep",
++  "HardwareDecode",
++  "VideoRenderingAcceleration",
++  "ChatTextSize",
++  "ChatTextGap",
++  "ChatBubbleStyle",
++  "QualityLevel",
++  "QualityLevelCellular",
++  "QualityMemory",
++  "AutoExitEnable",
++  "AutoExitDuration",
++  "RoomAutoExitDuration",
++  "PlayerCompatMode",
++  "PlayerAutoPause",
++  "OkKeyAction",
++  "PlayerClockEnable",
++  "PlayerClockPosition",
++  "CustomCategories",
++  "PlayerBufferSize",
++  "PlayerForceHttps",
++  "AutoSwitchNextOnLiveEnd",
++  "AutoSwitchNextOnPlaybackFailure",
++  "AutoSwitchListEnabled",
++  "AutoSwitchListMode",
++  "AutoSwitchListItems",
++  "PlayerVolume",
++  "VolumeBoostEnable",
++  "LogEnable",
++  "MpvProfile",
++  "AutoFullScreen",
++  "PIPHideDanmu",
++  "BilibiliCookie",
++  "DouyuCookie",
++  "DouyuDeviceId",
++  "DouyuLtp0",
++  "DouyuPassportDid",
++  "DouyinCookie",
++  "KuaishouCookie",
++  "KuaishouKww",
++  "KuaishouCookieExpiresAt",
++  "HuyaCookie",
++  "HuyaCookieExpiresAt",
++  "kStyleColor",
++  "kIsDynamic",
++  "BilibiliLoginTip",
++  "AutoUpdateFollowEnable",
++  "AutoUpdateFollowDuration",
++  "UpdateFollowThreadCount",
++  "FollowPageSize",
++  "FollowDisplayStyle",
++  "FollowOnlyLive",
++  "FollowRefreshOnEnter",
++  "FollowShowLiveCover",
++  "FollowRefreshTaskState",
++  "FollowRefreshTaskTargets",
++  "HistorySortType",
++  "HistorySortDescending",
++  "FollowSortType",
++  "FollowSortDescending",
++  "SyncServerUrl",
++  "SyncProxyUrl",
++  "WebDAVUri",
++  "WebDAVUser",
++  "kWebDAVPassword",
++  "kWebDAVLastUploadTime",
++  "kWebDAVLastRecoverTime",
++];
+diff --git a/simple_live_tv_app/pubspec.yaml b/simple_live_tv_app/pubspec.yaml
+index 0669b2c..5747443 100644
+--- a/simple_live_tv_app/pubspec.yaml
++++ b/simple_live_tv_app/pubspec.yaml
+@@ -29,6 +29,7 @@ dependencies:
+   crypto: ^3.0.6
+   webdav_client: ^1.2.2 # WebDAV
+   archive: ^4.0.7 #文件压缩
++  file_picker: ^10.3.7 #本地备份文件选择
+ 
+   #Widget
+   flutter_staggered_grid_view: ^0.7.0 #瀑布流/GridView

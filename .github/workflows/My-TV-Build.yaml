@@ -60,7 +60,7 @@ permissions:
   actions: read
 
 env:
-  APP_LABEL: "Jinx Live"
+  APP_LABEL: "Jinx TV"
   APP_ID: "com.xycz.simple_live_tv.jinx"
 
 jobs:

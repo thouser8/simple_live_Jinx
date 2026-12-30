@@ -1,0 +1,28 @@
+diff --git a/simple_live_tv_app/lib/app/app_style.dart b/simple_live_tv_app/lib/app/app_style.dart
+index 22983c9..f0048c0 100644
+--- a/simple_live_tv_app/lib/app/app_style.dart
++++ b/simple_live_tv_app/lib/app/app_style.dart
+@@ -27,7 +27,7 @@ class AppStyle {
+     checkboxTheme: CheckboxThemeData(
+       fillColor: WidgetStateProperty.all(AppColors.lightColorScheme.primary),
+     ),
+-    fontFamily: Platform.isWindows ? 'Microsoft YaHei' : null,
++    fontFamily: 'MiSans',
+     // 优先无衬线中文回退，避免生僻字落到衬线体（Skia 回退到 NotoSerifCJK）
+     fontFamilyFallback: Platform.isWindows
+         ? const [
+diff --git a/simple_live_tv_app/pubspec.yaml b/simple_live_tv_app/pubspec.yaml
+index 38b3895..0669b2c 100644
+--- a/simple_live_tv_app/pubspec.yaml
++++ b/simple_live_tv_app/pubspec.yaml
+@@ -83,3 +83,10 @@ flutter:
+     - assets/images/douyin_emoji/
+     - assets/icons/
+     - assets/lotties/
++  fonts:
++    - family: MiSans
++      fonts:
++        - asset: assets/fonts/MiSans-Regular.ttf
++          weight: 400
++        - asset: assets/fonts/MiSans-Medium.ttf
++          weight: 500
