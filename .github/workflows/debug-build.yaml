@@ -232,8 +232,9 @@ jobs:
         with:
           tag_name: "jinx_debug_v${{ steps.ver.outputs.v }}-${{ steps.stamp.outputs.d }}"
           name: "Jinx Live Debug TV ${{ steps.ver.outputs.v }} (${{ steps.stamp.outputs.d }})"
+          target_commitish: debug
           body: |
-            来源提交 ${{ github.sha }}
+            源码分支：debug（纯上游 254b616a09 + 仅 0006 查看播放信息）
             包名 ${{ env.APP_ID }}
           prerelease: true
           files: |
@@ -286,7 +287,7 @@ jobs:
               rows.append((abi, size, desc, f"{base}/{name}"))
 
           text = [f"Jinx Live Debug TV {ver} 已构建完成", f"构建时间：{when}（北京时间）",
-                  f"触发来源：{src}", f"提交：{sha[:8]} {subject}", "", "下载："]
+                  f"触发来源：{src}", "源码分支：debug（纯上游 + 仅 0006 查看播放信息）", "", "下载："]
           text += [f"- {abi}  {size}  {url}" for abi, size, _, url in rows]
           text += ["", f"发布页：{rel}", "包名：com.xycz.simple_live_tv.jinx.debug",
                    "签名核对：通过（不是 debug 签名）", "",
@@ -304,7 +305,7 @@ jobs:
           <h2 style="margin:0 0 12px;font-size:18px">Jinx Live Debug TV {ver} 已构建完成</h2>
           <p style="margin:0 0 4px">构建时间：<b>{when}</b>（北京时间）</p>
           <p style="margin:0 0 4px">触发来源：<b>{src}</b></p>
-          <p style="margin:0 0 16px">提交：<code>{sha[:8]}</code> {subject}</p>
+          <p style="margin:0 0 16px">源码分支：<code>debug</code>（纯上游 + 仅 0006 查看播放信息）</p>
           <table style="border-collapse:collapse;font-size:13px">
             <tr style="background:#f6f8fa"><th style="padding:8px 10px;text-align:left">架构</th>
             <th style="padding:8px 10px;text-align:left">体积</th>
