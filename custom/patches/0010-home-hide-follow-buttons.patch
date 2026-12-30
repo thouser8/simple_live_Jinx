@@ -1,0 +1,34 @@
+diff --git a/simple_live_tv_app/lib/modules/home/home_page.dart b/simple_live_tv_app/lib/modules/home/home_page.dart
+index 33d79f1..82ad169 100644
+--- a/simple_live_tv_app/lib/modules/home/home_page.dart
++++ b/simple_live_tv_app/lib/modules/home/home_page.dart
+@@ -339,29 +339,6 @@ class _HomePageState extends State<HomePage> {
+                           ),
+                         ),
+                       ),
+-                      AppStyle.hGap16,
+-                      HighlightButton(
+-                        focusNode: AppFocusNode(),
+-                        iconData: Icons.favorite_border,
+-                        text: "我的关注",
+-                        onTap: controller.toFollow,
+-                      ),
+-                      AppStyle.hGap32,
+-                      HighlightButton(
+-                        focusNode: AppFocusNode(),
+-                        iconData: Icons.settings,
+-                        text: "管理",
+-                        onTap: showManageDialog,
+-                      ),
+-                      AppStyle.hGap32,
+-                      HighlightButton(
+-                        focusNode: AppFocusNode(),
+-                        iconData: Icons.refresh,
+-                        text: "刷新",
+-                        onTap: () {
+-                          FollowUserService.instance.refreshData();
+-                        },
+-                      ),
+                     ],
+                   ),
+                 ),
