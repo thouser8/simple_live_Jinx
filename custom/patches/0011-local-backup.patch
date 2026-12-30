@@ -467,7 +467,7 @@ index bea8e5e..2d55d76 100644
  
 diff --git a/simple_live_tv_app/lib/services/local_backup_service.dart b/simple_live_tv_app/lib/services/local_backup_service.dart
 new file mode 100644
-index 0000000..78789f7
+index 0000000..e9ef1a3
 --- /dev/null
 +++ b/simple_live_tv_app/lib/services/local_backup_service.dart
 @@ -0,0 +1,2069 @@
@@ -755,14 +755,6 @@ index 0000000..78789f7
 +    }
 +    try {
 +      onProgress?.call(const SyncProgress(stage: "导入设置项"));
-+      final box = LocalStorageService.instance.settingsBox;
-+      final staleKeys = box.keys.where((key) {
-+        final k = key.toString();
-+        return _shouldClearSetting(k);
-+      }).toList();
-+      if (staleKeys.isNotEmpty) {
-+        await box.deleteAll(staleKeys);
-+      }
 +      final values = <dynamic, dynamic>{};
 +      for (final entry in settings.entries) {
 +        final key = entry.key;
@@ -776,6 +768,14 @@ index 0000000..78789f7
 +          LocalBackupItemStatus.skipped,
 +          "文件中的设置项均为本机专属或不支持的项目",
 +        );
++      }
++      final box = LocalStorageService.instance.settingsBox;
++      final staleKeys = box.keys.where((key) {
++        final k = key.toString();
++        return _shouldClearSetting(k);
++      }).toList();
++      if (staleKeys.isNotEmpty) {
++        await box.deleteAll(staleKeys);
 +      }
 +      await box.putAll(values);
 +      AppSettingsController.instance.onInit();
