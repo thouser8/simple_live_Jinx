@@ -467,7 +467,7 @@ index bea8e5e..2d55d76 100644
  
 diff --git a/simple_live_tv_app/lib/services/local_backup_service.dart b/simple_live_tv_app/lib/services/local_backup_service.dart
 new file mode 100644
-index 0000000..6e22101
+index 0000000..78789f7
 --- /dev/null
 +++ b/simple_live_tv_app/lib/services/local_backup_service.dart
 @@ -0,0 +1,2069 @@
@@ -1933,7 +1933,7 @@ index 0000000..6e22101
 +    throw const FormatException("文件不是有效的 JSON 文本");
 +  }
 +  if (decoded is List) {
-+    decoded = {"data": decoded};
++    decoded = <String, dynamic>{"data": decoded};
 +  }
 +  if (decoded is! Map) {
 +    throw const FormatException("不是 Simple Live 备份文件（顶层不是对象）");
@@ -1959,7 +1959,7 @@ index 0000000..6e22101
 +      continue;
 +    }
 +    if (unwrapped is List) {
-+      root = {"data": unwrapped};
++      root = <String, dynamic>{"data": unwrapped};
 +      break;
 +    }
 +    break;
