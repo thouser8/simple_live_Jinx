@@ -1,0 +1,216 @@
+# =============================================================================
+#  Jinx 对照构建（用于定位是哪个补丁导致丢帧）
+#
+#  基线 = debug 分支（纯上游 254b616a09 + 仅 0006 查看播放信息）
+#  输入 which 决定再额外打哪一组补丁：
+#    font   : 0004（MiSans 字体，含字体资源文件）
+#    stat   : 0002 + 0003（观看时长统计 / 关注排序）
+#    backup : 0011（本地备份 + file_picker 依赖）
+#    rest   : 0001 + 0005 + 0007 + 0010（首页焦点/刷新/隐藏按钮/直播菜单键）
+#
+#  每个组用独立包名 com.xycz.simple_live_tv.jinx.t.<组名>，可与 debug/main 并存。
+#  本工作流不发邮件、不发失败通知，只看 Actions 结果与 Releases。
+# =============================================================================
+name: Variant Build (Jinx T)
+
+on:
+  workflow_dispatch:
+    inputs:
+      which:
+        description: "对照组：font / stat / backup / rest"
+        required: true
+        type: choice
+        options:
+          - font
+          - stat
+          - backup
+          - rest
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  APP_LABEL: "Jinx T ${{ inputs.which }}"
+  APP_ID: "com.xycz.simple_live_tv.jinx.t.${{ inputs.which }}"
+
+jobs:
+  build-tv:
+    runs-on: ubuntu-latest
+    env:
+      KS: ${{ secrets.TV_KEYSTORE_BASE64 }}
+      SP: ${{ secrets.TV_STORE_PASSWORD }}
+      KP: ${{ secrets.TV_KEY_PASSWORD }}
+      KA: ${{ secrets.TV_KEY_ALIAS }}
+    steps:
+      - name: 1. 签出 debug 分支（纯上游 + 仅 0006）
+        uses: actions/checkout@v4
+        with:
+          ref: debug
+
+      - name: 1a. 准备对照补丁与字体
+        env:
+          WHICH: ${{ inputs.which }}
+        run: |
+          set -e
+          BASE="https://raw.githubusercontent.com/${{ github.repository }}/master"
+          add() {
+            curl -fsSL "$BASE/custom/patches/$1" -o "custom/patches/$1"
+            echo "已下载补丁 $1"
+          }
+          case "$WHICH" in
+            font)
+              add 0004-misans-font.patch
+              mkdir -p simple_live_tv_app/assets/fonts
+              curl -fsSL "$BASE/simple_live_tv_app/assets/fonts/MiSans-Regular.ttf" \
+                -o simple_live_tv_app/assets/fonts/MiSans-Regular.ttf
+              curl -fsSL "$BASE/simple_live_tv_app/assets/fonts/MiSans-Medium.ttf" \
+                -o simple_live_tv_app/assets/fonts/MiSans-Medium.ttf
+              ls -la simple_live_tv_app/assets/fonts
+              ;;
+            stat)
+              add 0002-watch-stat.patch
+              add 0003-sort-by-watch-time.patch
+              ;;
+            backup)
+              add 0011-local-backup.patch
+              ;;
+            rest)
+              add 0001-home-focus-first-follow.patch
+              add 0005-home-menu-refresh.patch
+              add 0007-player-menu-danmaku.patch
+              add 0010-home-hide-follow-buttons.patch
+              ;;
+            *)
+              echo "::error::未知对照组 which=$WHICH"
+              exit 1
+              ;;
+          esac
+          echo "===== 本次待应用补丁 ====="
+          ls -1 custom/patches
+
+      - name: 1b. 应用本地补丁
+        run: |
+          set -e
+          shopt -s nullglob
+          patches=(custom/patches/*.patch)
+          for p in "${patches[@]}"; do
+            echo "===== $p ====="
+            if ! git -c core.autocrlf=false apply --check -p1 "$p"; then
+              echo "::error file=$p::补丁打不上。对照基线是 debug（纯上游+0006），需要检查补丁上下文。"
+              exit 1
+            fi
+            git -c core.autocrlf=false apply -p1 "$p"
+            echo "已应用"
+          done
+
+      - name: 2. 应用应用名与包名
+        run: |
+          set -e
+          TV=simple_live_tv_app
+          MF="$TV/android/app/src/main/AndroidManifest.xml"
+          GR="$TV/android/app/build.gradle.kts"
+          if [ -n "$APP_LABEL" ]; then
+            perl -pi -e 's{(android:label=")[^"]*(")}{$1$ENV{APP_LABEL}$2}' "$MF"
+          fi
+          if [ -n "$APP_ID" ]; then
+            perl -pi -e 's{(applicationId\s*=\s*")[^"]*(")}{$1$ENV{APP_ID}$2}' "$GR"
+          fi
+          NEW_LABEL=$(sed -n 's/.*android:label="\([^"]*\)".*/\1/p' "$MF" | head -1)
+          NEW_ID=$(sed -n 's/^[[:space:]]*applicationId = "\(.*\)".*/\1/p' "$GR" | head -1)
+          echo "显示名 : $NEW_LABEL"
+          echo "包名   : $NEW_ID"
+          if [ -n "$APP_LABEL" ] && [ "$NEW_LABEL" != "$APP_LABEL" ]; then
+            echo "::error::显示名没改成 $APP_LABEL（实际：$NEW_LABEL）"
+            exit 1
+          fi
+          if [ -n "$APP_ID" ] && [ "$NEW_ID" != "$APP_ID" ]; then
+            echo "::error::包名没改成 $APP_ID（实际：$NEW_ID）"
+            exit 1
+          fi
+          echo "两项都已按预期生效"
+
+      - name: 3. 还原签名（配了 secret 才生效）
+        if: env.KS != ''
+        run: |
+          printf '%s' "$KS" | base64 -d > simple_live_tv_app/android/release-keystore.jks
+          printf 'storeFile=../release-keystore.jks\nstorePassword=%s\nkeyPassword=%s\nkeyAlias=%s\n' \
+            "$SP" "$KP" "$KA" > simple_live_tv_app/android/key.properties
+
+      - name: 4. Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "17"
+          cache: gradle
+
+      - name: 5. Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.41.9"
+          cache: true
+
+      - name: 6. 拉依赖
+        run: |
+          cd simple_live_tv_app
+          flutter pub get
+
+      - name: 7. 编译 APK
+        run: |
+          cd simple_live_tv_app
+          flutter build apk --release --split-per-abi
+
+      - name: 7b. 核对签名
+        env:
+          EXPECT: ${{ secrets.TV_CERT_SHA256 }}
+        run: |
+          set -e
+          APK=simple_live_tv_app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          INFO=$("$BT/apksigner" verify --print-certs "$APK")
+          GOT=$(echo "$INFO" | sed -n 's/.*certificate SHA-256 digest: *//p' | tr -d ' \r' | tr 'a-f' 'A-F' | head -1)
+          echo "实际签名证书 SHA-256 : $GOT"
+          if echo "$INFO" | grep -qi "CN=Android Debug"; then
+            echo "::error::检出的是 Android Debug 证书，签名密钥没有生效"
+            exit 1
+          fi
+          if [ -n "$EXPECT" ]; then
+            if [ "$GOT" != "$EXPECT" ]; then
+              echo "::error::签名证书不匹配（期望 $EXPECT）"
+              exit 1
+            fi
+            echo "签名证书与预期一致"
+          else
+            echo "未配置 TV_CERT_SHA256，仅做 debug 证书排除检查"
+          fi
+
+      - name: 8. 存到 Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jinx-t-${{ inputs.which }}-apk
+          path: simple_live_tv_app/build/app/outputs/flutter-apk/app-*-release.apk
+
+      - name: 9. 读版本号
+        id: ver
+        run: |
+          V=$(python3 -c "import json;print(json.load(open('assets/tv_app_version.json'))['version'])")
+          echo "v=$V" >> "$GITHUB_OUTPUT"
+
+      - name: 10. 打时间戳
+        id: stamp
+        run: echo "d=$(date -u +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
+
+      - name: 11. 发到 Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "jinx_t_${{ inputs.which }}_v${{ steps.ver.outputs.v }}-${{ steps.stamp.outputs.d }}"
+          name: "Jinx T ${{ inputs.which }} ${{ steps.ver.outputs.v }} (${{ steps.stamp.outputs.d }})"
+          target_commitish: debug
+          body: |
+            对照包：debug（纯上游 254b616a09 + 仅 0006 查看播放信息）+ 仅 ${{ inputs.which }} 组补丁
+            包名 ${{ env.APP_ID }}
+          prerelease: true
+          files: |
+            simple_live_tv_app/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+            simple_live_tv_app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+            simple_live_tv_app/build/app/outputs/flutter-apk/app-x86_64-release.apk
